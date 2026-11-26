@@ -5,6 +5,11 @@ All notable changes to the LinkRunner iOS SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.3.2] - 2026-11-26
+
+- `getAttributionData` and `handleDeeplink` no longer wait up to 5 seconds for init to be sent on a new install. They send their request straight away, so attribution and deferred deeplinks arrive sooner on the first launch. The backend answers both before init arrives.
+- `signup`, `setUserData`, `setCustomerUserId`, events and payments still wait for init, as before.
+
 ## [5.3.3] - 2026-12-15
 
 ### Changed
@@ -104,6 +109,7 @@ await LinkrunnerSDK.shared.trackEvent(
 ### Payment names and dashboard mappings
 
 The event name you pass becomes the payment type in reports and in your dashboard event mappings, and it is stored exactly as you send it. If you used one of the old payment types, pass it in uppercase exactly as before (for example `FIRST_PAYMENT` or `DEFAULT`), so your existing mappings, reports and partner templates keep working with no change. A different spelling such as `first_payment` is a new payment type. If you pick a new name such as `purchase`, add a mapping for it in the dashboard before you release, or those payments are not sent to ad networks. `capturePayment` without a type was stored as `DEFAULT`.
+
 ## [4.3.2] - 2026-11-02
 
 ### Fixed
