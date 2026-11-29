@@ -5,6 +5,22 @@ All notable changes to the LinkRunner iOS SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `device_data` on every request now carries build facts, so the server can tell test installs from live ones. They are read once per process from local files only. The SDK never calls StoreKit for them and never waits, so init and other calls are not delayed.
+
+| key | iOS value |
+|---|---|
+| `build_facts_version` | `2` |
+| `is_debuggable` | `true` when `get-task-allow` is true in the app's `embedded.mobileprovision` (Xcode development build). `false` when there is no profile or it cannot be read. |
+| `is_emulator` | `true` on the iOS Simulator |
+| `app_store_environment` | `"production"` for an App Store install (no profile, receipt file `receipt`), `"sandbox"` for TestFlight, Xcode or ad hoc builds (receipt file `sandboxReceipt` or a profile present), `""` when unknown or on the Simulator |
+| `installer_package` | `""` (Android only) |
+| `initiating_package` | `""` (Android only) |
+| `package_source` | `-1` (Android only) |
+
 ## [5.3.1] - 2026-11-24
 
 ### Added
