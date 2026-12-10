@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - App Store Connect rejected apps on 5.3.1 with ITMS-91064 ("NSPrivacyTracking must be true if NSPrivacyTrackingDomains isn't empty"). Apple needs at least one tracking domain when `NSPrivacyTracking` is `true`, and listing the Linkrunner API would block it when the user declines ATT. The manifest now sets `NSPrivacyTracking` to `false` with no tracking domains. Collected data types are unchanged, and the SDK still reads the IDFA only after ATT is authorised.
 
+### Changed
+
+- 5.3.2 is not on CocoaPods trunk, which became read-only on 2 December 2026. Install it with Swift Package Manager, or from CocoaPods with `pod 'LinkrunnerKit', :git => 'https://github.com/linkrunner-labs/linkrunner-ios.git', :tag => '5.3.2'`.
+
 ## [5.3.1] - 2026-11-24
 
 ### Added
