@@ -43,9 +43,11 @@ final class PrivacyManifestTests: XCTestCase {
         return try files.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
     }
 
-    func testTrackingIsDeclaredWithoutTrackingDomains() throws {
+    /// App Store Connect rejects NSPrivacyTracking = true with no tracking domains (ITMS-91064),
+    /// and listing api.linkrunner.io would block the SDK when ATT is denied. So: false, no domains.
+    func testTrackingIsFalseWithoutTrackingDomains() throws {
         let manifest = try loadManifest()
-        XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, true)
+        XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, false)
         let domains = try XCTUnwrap(manifest["NSPrivacyTrackingDomains"] as? [String])
         XCTAssertTrue(domains.isEmpty, "Listed domains are blocked when ATT is denied")
     }

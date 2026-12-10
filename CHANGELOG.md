@@ -5,12 +5,18 @@ All notable changes to the LinkRunner iOS SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.3.2] - 2026-12-10
+
+### Fixed
+
+- App Store Connect rejected apps on 5.3.1 with ITMS-91064 ("NSPrivacyTracking must be true if NSPrivacyTrackingDomains isn't empty"). Apple needs at least one tracking domain when `NSPrivacyTracking` is `true`, and listing the Linkrunner API would block it when the user declines ATT. The manifest now sets `NSPrivacyTracking` to `false` with no tracking domains. Collected data types are unchanged, and the SDK still reads the IDFA only after ATT is authorised.
+
 ## [5.3.1] - 2026-11-24
 
 ### Added
 
 - The SDK now ships a privacy manifest (`PrivacyInfo.xcprivacy`) in the Swift package and the CocoaPods pod. Xcode's privacy report for the host app now lists Linkrunner's collected data types and its `UserDefaults` use (reason `CA92.1`), so apps no longer need to declare them by hand.
-- `NSPrivacyTracking` is `true` and `NSPrivacyTrackingDomains` is empty, so requests to the Linkrunner API are never blocked when the user declines ATT.
+- `NSPrivacyTracking` is `true` and `NSPrivacyTrackingDomains` is empty, so requests to the Linkrunner API are never blocked when the user declines ATT. App Store Connect rejects this combination; fixed in 5.3.2.
 
 ## [5.3.0] - 2026-11-16
 
