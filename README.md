@@ -8,6 +8,18 @@ For setup instructions, usage examples, and API reference, please visit:
 
 [Linkrunner iOS SDK Documentation](https://docs.linkrunner.io/sdk/ios/installation)
 
+## Installation
+
+Install with Swift Package Manager: add `https://github.com/linkrunner-labs/linkrunner-ios.git` in Xcode (**File > Add Package Dependencies**) and pick the `LinkrunnerKitStatic` product.
+
+LinkrunnerKit is no longer published to CocoaPods. Trunk became read-only on 2 December 2026, so 5.3.1 is the last version there. To stay on CocoaPods, point the pod at a GitHub tag:
+
+```ruby
+pod 'LinkrunnerKit', :git => 'https://github.com/linkrunner-labs/linkrunner-ios.git', :tag => '5.3.2'
+```
+
+The React Native, Expo, Flutter, Capacitor and Cordova plugins bring the SDK with them, so apps using them don't add LinkrunnerKit themselves.
+
 ## Google Integrated Conversion Measurement (ICM)
 
 ICM improves Google App Campaign attribution when no click identifier or advertising ID is available. It needs Google's [On-Device Measurement SDK](https://github.com/googleads/google-ads-on-device-conversion-ios-sdk), which produces the `odm_info` value LinkrunnerKit forwards.
