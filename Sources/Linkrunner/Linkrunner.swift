@@ -976,10 +976,6 @@ public class LinkrunnerSDK: @unchecked Sendable {
         print("Linkrunner: odm_available=\(diagnostics.available) "
               + "odm_fetch_result=\(diagnostics.result.rawValue) "
               + "odm_fetch_latency_ms=\(diagnostics.latencyMs)")
-
-        // TEMP DEBUG ONLY — remove before committing. Logs the raw odm_info value,
-        // which this SDK otherwise deliberately never logs (see comments above).
-        print("Linkrunner [TEMP DEBUG]: raw odm_info=\(info ?? "nil")")
         #endif
     }
 
