@@ -1425,7 +1425,6 @@ extension LinkrunnerSDK {
 
 extension LinkrunnerSDK {
     private static let STORAGE_KEY = "linkrunner_install_instance_id"
-    private static let DEEPLINK_URL_STORAGE_KEY = "linkrunner_deeplink_url"
     private static let ID_LENGTH = 20
     
     private func getLinkRunnerInstallInstanceId() async -> String {
@@ -1455,14 +1454,6 @@ extension LinkrunnerSDK {
         return KeychainHelper.get(forKey: LinkrunnerSDK.USER_ID_STORAGE_KEY)
     }
 
-    private func setDeeplinkURL(_ deeplinkURL: String) async {
-        UserDefaults.standard.set(deeplinkURL, forKey: LinkrunnerSDK.DEEPLINK_URL_STORAGE_KEY)
-    }
-    
-    private func getDeeplinkURL() async throws -> String? {
-        return UserDefaults.standard.string(forKey: LinkrunnerSDK.DEEPLINK_URL_STORAGE_KEY)
-    }
-    
     // MARK: - Consent Storage
 
     private static let CONSENT_IS_EEA_KEY = "linkrunner_consent_is_eea"
