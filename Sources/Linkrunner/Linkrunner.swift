@@ -1151,7 +1151,7 @@ public class LinkrunnerSDK: @unchecked Sendable {
                 return try await retryAfterDelay(endpoint: endpoint, body: body, attempt: attempt + 1, maxRetries: maxRetries)
             } else {
                 #if DEBUG
-                if attempt >= maxRetries {
+                if isRetryableError(error) {
                     print("Linkrunner: Network error on final attempt \(attempt), failing. Error: \(error)")
                 } else {
                     print("Linkrunner: Non-retryable error: \(error)")
