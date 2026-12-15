@@ -172,10 +172,10 @@ public class LinkrunnerSDK: @unchecked Sendable {
     private var requestSender: RequestQueueSender!
     @Synchronized private var backgroundTaskId: Int? = nil
 
-    /// Direct reads wait this long for init so the backend knows the install.
-    private static let DIRECT_CALL_INIT_WAIT_MS = 5_000
     /// `initialize` waits up to this long for init, matching the old retry window.
     private static let INITIALIZE_WAIT_MS = 30_000
+    /// Direct reads made before `initialize` hold this long for it to set the token.
+    private static let PRE_INIT_WAIT_MS = 10_000
 
     /// Static device fields read from UIKit once per process.
     struct StaticDeviceInfo: Sendable {
@@ -350,7 +350,7 @@ public class LinkrunnerSDK: @unchecked Sendable {
         if let privacyMode = privacyMode {
             setPrivacyMode(privacyMode)
         }
-        self.token = token
+        applyCredentials(token: token, secretKey: secretKey, keyId: keyId)
         self.disableIdfa = disableIdfa ?? false
         self.debug = debug ?? false
 
@@ -379,18 +379,22 @@ public class LinkrunnerSDK: @unchecked Sendable {
             await resolveODMInfo()
         }
 
-        // Only set secretKey and keyId when they are provided
-        if let secretKey = secretKey, let keyId = keyId, !secretKey.isEmpty, !keyId.isEmpty {
-            self.secretKey = secretKey
-            self.keyId = keyId
-            
-            // Configure request signing only when both secretKey and keyId are provided
-            configureRequestSigning(secretKey: secretKey, keyId: keyId)
-        }
         kickQueue(resetBackoff: true)
         await initApiCall(token: token, source: "GENERAL", debug: debug)
     }
     
+    /// Signing is configured before the token is set, since the token is what lets the queue send.
+    func applyCredentials(token: String, secretKey: String?, keyId: String?) {
+        if let secretKey = secretKey, let keyId = keyId, !secretKey.isEmpty, !keyId.isEmpty {
+            self.secretKey = secretKey
+            self.keyId = keyId
+            configureRequestSigning(secretKey: secretKey, keyId: keyId)
+        }
+        self.token = token
+    }
+
+    var isRequestSigningConfigured: Bool { requestInterceptor.isConfigured }
+
     /// Whether privacy mode is on, as set by the last `initialize` that passed it.
     public func isPrivacyModeEnabled() -> Bool {
         privacyMode
@@ -806,7 +810,7 @@ public class LinkrunnerSDK: @unchecked Sendable {
     /// to ensure backward compatibility we return empty LRAttributionDataResponse on error
     @available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
     public func getAttributionData() async -> LRAttributionDataResponse {
-        guard let token = self.token else {
+        guard let token = await awaitToken() else {
             #if DEBUG
             print("GetAttributionData: SDK not initialized")
             #endif
@@ -817,8 +821,6 @@ public class LinkrunnerSDK: @unchecked Sendable {
             )
         }
         
-        await waitForInitSent(timeoutMs: LinkrunnerSDK.DIRECT_CALL_INIT_WAIT_MS)
-
         let requestData: SendableDictionary = [
             "token": token,
             "platform": "IOS",
@@ -828,9 +830,10 @@ public class LinkrunnerSDK: @unchecked Sendable {
         ]
 
         do {
-            let response = try await makeRequestWithoutRetry(
+            let response = try await makeRequest(
                 endpoint: "/api/client/attribution-data",
-                body: requestData
+                body: requestData,
+                maxRetries: 0
             )
             
             #if DEBUG
@@ -873,7 +876,7 @@ public class LinkrunnerSDK: @unchecked Sendable {
             return LRDeeplinkResponse(deeplink: nil, isLinkrunner: false)
         }
         
-        guard let token = self.token else {
+        guard let token = await awaitToken() else {
             #if DEBUG
             print("Linkrunner: handleDeeplink failed - SDK not initialized. Call initialize() first.")
             #endif
@@ -884,8 +887,6 @@ public class LinkrunnerSDK: @unchecked Sendable {
         print("Linkrunner: handleDeeplink called.")
         #endif
         
-        await waitForInitSent(timeoutMs: LinkrunnerSDK.DIRECT_CALL_INIT_WAIT_MS)
-
         let deviceDataDict = (await deviceData()).toDictionary()
         let installInstanceId = await getLinkRunnerInstallInstanceId()
         let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
@@ -976,10 +977,6 @@ public class LinkrunnerSDK: @unchecked Sendable {
         print("Linkrunner: odm_available=\(diagnostics.available) "
               + "odm_fetch_result=\(diagnostics.result.rawValue) "
               + "odm_fetch_latency_ms=\(diagnostics.latencyMs)")
-
-        // TEMP DEBUG ONLY — remove before committing. Logs the raw odm_info value,
-        // which this SDK otherwise deliberately never logs (see comments above).
-        print("Linkrunner [TEMP DEBUG]: raw odm_info=\(info ?? "nil")")
         #endif
     }
 
@@ -1055,43 +1052,6 @@ public class LinkrunnerSDK: @unchecked Sendable {
         #endif
     }
     
-    @available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
-    private func makeRequestWithoutRetry(endpoint: String, body: SendableDictionary) async throws -> SendableDictionary {
-        guard let url = URL(string: baseUrl + endpoint) else {
-            throw LinkrunnerError.invalidUrl
-        }
-        
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.addValue("application/json", forHTTPHeaderField: "Accept")
-        
-        do {
-            request.httpBody = try JSONSerialization.data(
-                withJSONObject: withMetaAnonymousId(body, endpoint: endpoint)
-            )
-        } catch {
-            throw LinkrunnerError.jsonEncodingFailed
-        }
-        
-        // This will automatically handle signing if credentials are configured
-        let (responseData, response) = try await requestInterceptor.signAndSendRequest(request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw LinkrunnerError.invalidResponse
-        }
-        
-        if httpResponse.statusCode < 200 || httpResponse.statusCode >= 300 {
-            throw LinkrunnerError.httpError(httpResponse.statusCode)
-        }
-        
-        // Parse response without retry logic
-        guard let jsonResponse = try JSONSerialization.jsonObject(with: responseData) as? SendableDictionary else {
-            throw LinkrunnerError.jsonDecodingFailed
-        }
-        
-        return jsonResponse
-    }
-    
     /// The calls the backend reads the Meta anonymous ID from. Every other endpoint is left
     /// byte-for-byte as it was.
     private static let metaAnonymousIdEndpoints: Set<String> = [
@@ -1119,16 +1079,17 @@ public class LinkrunnerSDK: @unchecked Sendable {
     }
 
     @available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
-    private func makeRequest(endpoint: String, body: SendableDictionary) async throws -> SendableDictionary {
+    private func makeRequest(endpoint: String, body: SendableDictionary, maxRetries: Int = 4) async throws -> SendableDictionary {
         return try await makeRequestWithRetry(
             endpoint: endpoint,
             body: withMetaAnonymousId(body, endpoint: endpoint),
-            attempt: 0
+            attempt: 0,
+            maxRetries: maxRetries
         )
     }
     
     @available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
-    private func makeRequestWithRetry(endpoint: String, body: SendableDictionary, attempt: Int) async throws -> SendableDictionary {
+    private func makeRequestWithRetry(endpoint: String, body: SendableDictionary, attempt: Int, maxRetries: Int) async throws -> SendableDictionary {
         guard let url = URL(string: baseUrl + endpoint) else {
             throw LinkrunnerError.invalidUrl
         }
@@ -1156,11 +1117,11 @@ public class LinkrunnerSDK: @unchecked Sendable {
             
             // Check for HTTP 500 errors that should trigger retry
             if shouldRetryHttp {
-                if attempt < 4 {
+                if attempt < maxRetries {
                     #if DEBUG
                     print("Linkrunner: HTTP \(statusCode) on attempt \(attempt), retrying...")
                     #endif
-                    return try await retryAfterDelay(endpoint: endpoint, body: body, attempt: attempt + 1)
+                    return try await retryAfterDelay(endpoint: endpoint, body: body, attempt: attempt + 1, maxRetries: maxRetries)
                 } else {
                     #if DEBUG
                     print("Linkrunner: HTTP \(statusCode) on final attempt \(attempt), failing")
@@ -1183,14 +1144,14 @@ public class LinkrunnerSDK: @unchecked Sendable {
             
         } catch {
             // Check if this is a retryable network error
-            if isRetryableError(error) && attempt < 4 {
+            if isRetryableError(error) && attempt < maxRetries {
                 #if DEBUG
                 print("Linkrunner: Network error on attempt \(attempt), retrying... Error: \(error)")
                 #endif
-                return try await retryAfterDelay(endpoint: endpoint, body: body, attempt: attempt + 1)
+                return try await retryAfterDelay(endpoint: endpoint, body: body, attempt: attempt + 1, maxRetries: maxRetries)
             } else {
                 #if DEBUG
-                if attempt >= 4 {
+                if isRetryableError(error) {
                     print("Linkrunner: Network error on final attempt \(attempt), failing. Error: \(error)")
                 } else {
                     print("Linkrunner: Non-retryable error: \(error)")
@@ -1202,7 +1163,7 @@ public class LinkrunnerSDK: @unchecked Sendable {
     }
     
     @available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
-    private func retryAfterDelay(endpoint: String, body: SendableDictionary, attempt: Int) async throws -> SendableDictionary {
+    private func retryAfterDelay(endpoint: String, body: SendableDictionary, attempt: Int, maxRetries: Int) async throws -> SendableDictionary {
         // Calculate exponential backoff delay: 2s, 4s, 8s for attempts 1, 2, 3
         // Initial trigger is 0th attempt, then 4 retry attempts
         // Formula: baseDelay * (2 ^ (attempt - 1))
@@ -1217,7 +1178,7 @@ public class LinkrunnerSDK: @unchecked Sendable {
         // Task.sleep does not block the thread, other tasks can run on the same thread
         try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
         
-        return try await makeRequestWithRetry(endpoint: endpoint, body: body, attempt: attempt)
+        return try await makeRequestWithRetry(endpoint: endpoint, body: body, attempt: attempt, maxRetries: maxRetries)
     }
     
     private func isRetryableError(_ error: Error) -> Bool {
@@ -1242,7 +1203,7 @@ public class LinkrunnerSDK: @unchecked Sendable {
     }
     
     private func getPackageVersion() -> String {
-        return "5.3.2" // Swift package version
+        return "5.4.0" // Swift package version
     }
     
     private func getAppVersion() -> String {
@@ -1429,7 +1390,6 @@ extension LinkrunnerSDK {
 
 extension LinkrunnerSDK {
     private static let STORAGE_KEY = "linkrunner_install_instance_id"
-    private static let DEEPLINK_URL_STORAGE_KEY = "linkrunner_deeplink_url"
     private static let ID_LENGTH = 20
     
     private func getLinkRunnerInstallInstanceId() async -> String {
@@ -1459,14 +1419,6 @@ extension LinkrunnerSDK {
         return KeychainHelper.get(forKey: LinkrunnerSDK.USER_ID_STORAGE_KEY)
     }
 
-    private func setDeeplinkURL(_ deeplinkURL: String) async {
-        UserDefaults.standard.set(deeplinkURL, forKey: LinkrunnerSDK.DEEPLINK_URL_STORAGE_KEY)
-    }
-    
-    private func getDeeplinkURL() async throws -> String? {
-        return UserDefaults.standard.string(forKey: LinkrunnerSDK.DEEPLINK_URL_STORAGE_KEY)
-    }
-    
     // MARK: - Consent Storage
 
     private static let CONSENT_IS_EEA_KEY = "linkrunner_consent_is_eea"
@@ -1632,9 +1584,15 @@ extension LinkrunnerSDK {
         return (http.statusCode, json)
     }
 
-    func waitForInitSent(timeoutMs: Int) async {
-        let installId = await getLinkRunnerInstallInstanceId()
-        await initGate.waitUntilOpen(installId: installId, timeoutMs: timeoutMs)
+    /// Returns the token, holding a call made before `initialize` until it is set.
+    func awaitToken(timeoutMs: Int? = nil) async -> String? {
+        if let token = self.token { return token }
+        let deadline = Date().addingTimeInterval(Double(timeoutMs ?? LinkrunnerSDK.PRE_INIT_WAIT_MS) / 1000)
+        while Date() < deadline {
+            do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return self.token }
+            if let token = self.token { return token }
+        }
+        return nil
     }
 
     func observeAppLifecycle() {

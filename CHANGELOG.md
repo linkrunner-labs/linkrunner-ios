@@ -5,6 +5,25 @@ All notable changes to the LinkRunner iOS SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.4.0] - 2026-12-15
+
+- `getAttributionData` and `handleDeeplink` no longer wait up to 5 seconds for init to be sent on a new install. They send their request straight away, so attribution and deferred deeplinks arrive sooner on the first launch. The backend answers both before init arrives.
+- `getAttributionData` and `handleDeeplink` called before `initialize` now wait up to 10 seconds for it instead of failing at once, the same as on Android.
+- `signup`, `setUserData`, `setCustomerUserId`, events and payments still wait for init, as before.
+
+## [5.3.3] - 2026-12-15
+
+### Changed
+
+- CocoaPods installs from the git tag now compile the SDK for size (`-Osize`). The SDK's code in a release arm64 build drops from about 208 KB to 175 KB. Swift Package Manager installs are unchanged.
+
+### Fixed
+
+- The ODM lookup now returns when its timeout fires, even if Google's callback never arrives. Before, a missing callback could keep the lookup waiting.
+- The raw `odm_info` value is no longer printed in debug builds.
+- A 4xx response on the last attempt is no longer logged as a network error.
+- Requests queued before a relaunch are no longer sent unsigned. `initialize` set the token before request signing, so a queue send that started while ODM was resolving (up to 5 seconds) went out without signature headers. Signing is now set first.
+
 ## [5.3.2] - 2026-12-10
 
 ### Fixed
@@ -91,6 +110,7 @@ await LinkrunnerSDK.shared.trackEvent(
 ### Payment names and dashboard mappings
 
 The event name you pass becomes the payment type in reports and in your dashboard event mappings, and it is stored exactly as you send it. If you used one of the old payment types, pass it in uppercase exactly as before (for example `FIRST_PAYMENT` or `DEFAULT`), so your existing mappings, reports and partner templates keep working with no change. A different spelling such as `first_payment` is a new payment type. If you pick a new name such as `purchase`, add a mapping for it in the dashboard before you release, or those payments are not sent to ad networks. `capturePayment` without a type was stored as `DEFAULT`.
+
 ## [4.3.2] - 2026-11-02
 
 ### Fixed
