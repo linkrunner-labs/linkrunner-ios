@@ -1203,7 +1203,7 @@ public class LinkrunnerSDK: @unchecked Sendable {
     }
     
     private func getPackageVersion() -> String {
-        return "5.3.2" // Swift package version
+        return "5.3.3" // Swift package version
     }
     
     private func getAppVersion() -> String {

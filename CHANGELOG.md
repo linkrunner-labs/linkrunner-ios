@@ -5,6 +5,18 @@ All notable changes to the LinkRunner iOS SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.3.3] - 2026-12-15
+
+### Changed
+
+- CocoaPods installs from the git tag now compile the SDK for size (`-Osize`). The SDK's code in a release arm64 build drops from about 208 KB to 175 KB. Swift Package Manager installs are unchanged.
+
+### Fixed
+
+- The ODM lookup now returns when its timeout fires, even if Google's callback never arrives. Before, a missing callback could keep the lookup waiting.
+- The raw `odm_info` value is no longer printed in debug builds.
+- A 4xx response on the last attempt is no longer logged as a network error.
+
 ## [5.3.2] - 2026-12-10
 
 ### Fixed
