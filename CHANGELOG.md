@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The ODM lookup now returns when its timeout fires, even if Google's callback never arrives. Before, a missing callback could keep the lookup waiting.
 - The raw `odm_info` value is no longer printed in debug builds.
 - A 4xx response on the last attempt is no longer logged as a network error.
+- Requests queued before a relaunch are no longer sent unsigned. `initialize` set the token before request signing, so a queue send that started while ODM was resolving (up to 5 seconds) went out without signature headers. Signing is now set first.
 
 ## [5.3.2] - 2026-12-10
 
