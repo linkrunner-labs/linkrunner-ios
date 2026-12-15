@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'LinkrunnerKit'
-  s.version          = '5.3.2'
+  s.version          = '5.3.3'
   s.summary          = 'Linkrunner MMP SDK for iOS: install attribution, deferred deep linking, in-app events, revenue and SKAN.'
   s.description      = <<-DESC
     Native Swift SDK for Linkrunner, the mobile measurement partner (MMP): install attribution, deferred deep linking, in-app event and revenue tracking, and SKAdNetwork conversion values.
@@ -26,7 +26,9 @@ Pod::Spec.new do |s|
   # Make it a pure Swift module without Objective-C bridging
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
-    'SWIFT_INSTALL_OBJC_HEADER' => 'NO'
+    'SWIFT_INSTALL_OBJC_HEADER' => 'NO',
+    # Smaller binary for apps that install via CocoaPods
+    'SWIFT_OPTIMIZATION_LEVEL' => '-Osize'
   }
 
 end

@@ -99,3 +99,63 @@ final class ODMServiceAbsentSDKTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: "linkrunner_odm_info_a-different-install")
     }
 }
+
+/// Covers the callback-versus-timeout race with a fake in place of Google's manager.
+@available(iOS 15.0, *)
+final class ODMFetchTimeoutTests: XCTestCase {
+
+    private struct FakeError: Error {}
+
+    func testTimeoutReturnsWhenCallbackNeverFires() async {
+        let start = Date()
+        let outcome = await ODMService.fetch(timeout: 0.2) { _ in }
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertEqual(outcome, .timedOut)
+        XCTAssertLessThan(elapsed, 2.0, "timeout must return without the callback")
+    }
+
+    func testCallbackValueWinsBeforeTimeout() async {
+        let outcome = await ODMService.fetch(timeout: 5.0) { completion in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) {
+                completion("odm-value", nil)
+            }
+        }
+        XCTAssertEqual(outcome, .value("odm-value"))
+    }
+
+    func testEmptyAndNilValuesMapToEmpty() async {
+        let empty = await ODMService.fetch(timeout: 5.0) { $0("", nil) }
+        let missing = await ODMService.fetch(timeout: 5.0) { $0(nil, nil) }
+        XCTAssertEqual(empty, .empty)
+        XCTAssertEqual(missing, .empty)
+    }
+
+    func testErrorMapsToFailed() async {
+        let outcome = await ODMService.fetch(timeout: 5.0) { $0("ignored", FakeError()) }
+        XCTAssertEqual(outcome, .failed)
+    }
+
+    func testLateCallbackAfterTimeoutIsIgnored() async {
+        let lateFired = expectation(description: "late callback ran")
+        let outcome = await ODMService.fetch(timeout: 0.1) { completion in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
+                completion("late", nil)
+                lateFired.fulfill()
+            }
+        }
+        XCTAssertEqual(outcome, .timedOut)
+        await fulfillment(of: [lateFired], timeout: 2.0)
+    }
+
+    func testCancellationEndsTheWait() async {
+        let task = Task { await ODMService.fetch(timeout: 30.0) { _ in } }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        task.cancel()
+
+        let start = Date()
+        let outcome = await task.value
+        XCTAssertEqual(outcome, .timedOut)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2.0)
+    }
+}
