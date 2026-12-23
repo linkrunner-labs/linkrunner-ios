@@ -163,6 +163,8 @@ actor RequestQueueSender {
         /// Attribution and deferred deep links of a new install wait for its first init.
         var firstInitBackoffBaseMs: Int64 = 2_000
         var backoffMaxMs: Int64 = 300_000
+        /// iOS gives a background task about 30 seconds, so shorter waits are waited out when the user leaves the app.
+        var backgroundWaitMs: Int64 = 20_000
         var initWaitMs: Int64 = 30_000
         /// A 401 or 403 can be a short key or firewall problem, so it gets a few tries.
         var maxAuthAttempts = 5
@@ -270,7 +272,7 @@ actor RequestQueueSender {
             // No retry waits longer than this, so a later time means the device clock moved back and the row is due.
             let wait = max(retryWait <= 2 * config.backoffMaxMs ? retryWait : 0, (serverPause.until(now: now) ?? now) - now)
             if wait > 0 {
-                if wait > 5_000 { idleHandler?() }
+                if wait > config.backgroundWaitMs { idleHandler?() }
                 await sleep(ms: wait)
                 continue
             }

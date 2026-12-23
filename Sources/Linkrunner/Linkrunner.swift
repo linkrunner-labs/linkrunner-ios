@@ -1195,7 +1195,7 @@ public class LinkrunnerSDK: @unchecked Sendable {
         // Formula: baseDelay * (2 ^ (attempt - 1)), and anywhere in its second half so phones do not retry together
         let baseDelay: TimeInterval = 2.0
         let longest = baseDelay * pow(2.0, Double(attempt - 1))
-        let delay = max(Double.random(in: longest / 2...longest), Double(askedMs) / 1000)
+        let delay = askedMs > 0 ? Double(askedMs) / 1000 + Double.random(in: 0...baseDelay) : Double.random(in: longest / 2...longest)
         
         #if DEBUG
         print("Linkrunner: Waiting \(delay) seconds before retry attempt \(attempt)")

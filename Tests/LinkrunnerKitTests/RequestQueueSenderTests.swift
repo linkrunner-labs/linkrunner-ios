@@ -329,6 +329,22 @@ final class RequestQueueSenderTests: XCTestCase {
         XCTAssertEqual(store.count(), 0)
     }
 
+    func testABackgroundTaskIsKeptForShortRetryWaitsOnly() async {
+        markInitSent()
+        for (waitMs, ends) in [(Int64(19_000), false), (21_000, true)] {
+            defaults.removeObject(forKey: ServerPause.untilKey)
+            ServerPause(defaults: defaults).start(now: Int64(Date().timeIntervalSince1970 * 1000), waitMs: waitMs)
+            enqueue(.capturePayment, ["payment_id": "p"])
+            let ended = Counter()
+            let (sender, _) = makeSender(config: .init())
+            await sender.setIdleHandler { Task { _ = await ended.next() } }
+            await sender.kick()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let count = await ended.value
+            XCTAssertEqual(count > 0, ends, "\(waitMs)")
+        }
+    }
+
     func testTheServersWaitCanBeSixHoursAndEndsWhenTheClockMovesBack() {
         let pause = ServerPause(defaults: defaults), now: Int64 = 1_800_000_000_000, hour: Int64 = 3_600_000
         XCTAssertNil(pause.until(now: now))
