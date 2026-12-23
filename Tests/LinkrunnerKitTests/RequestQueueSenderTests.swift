@@ -8,7 +8,7 @@ final class QueueStubURLProtocol: URLProtocol {
         let at: Date
     }
     enum Reply {
-        case status(Int, [String: Any])
+        case status(Int, [String: Any], headers: [String: String] = [:])
         case error(URLError.Code)
     }
 
@@ -35,8 +35,8 @@ final class QueueStubURLProtocol: URLProtocol {
         Self.lock.unlock()
 
         switch reply {
-        case .status(let code, let json):
-            let response = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!
+        case .status(let code, let json, let headers):
+            let response = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: (try? JSONSerialization.data(withJSONObject: json)) ?? Data())
             client?.urlProtocolDidFinishLoading(self)
@@ -114,7 +114,8 @@ final class RequestQueueSenderTests: XCTestCase {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (data, response) = try await session.data(for: request)
             let json = (try? JSONSerialization.jsonObject(with: data)) as? SendableDictionary
-            return ((response as! HTTPURLResponse).statusCode, json)
+            let http = response as! HTTPURLResponse
+            return QueueAnswer(status: http.statusCode, json: json, retryAfterMs: RetryAfter.ms(from: http))
         }
         let sender = RequestQueueSender(
             store: store,
@@ -125,6 +126,7 @@ final class RequestQueueSenderTests: XCTestCase {
             onResponse: { kind, _ in responses?.append(kind) },
             clock: clock,
             firstInitPending: firstInitPending,
+            serverPause: ServerPause(defaults: defaults),
             config: config
         )
         return (sender, gate)
@@ -287,8 +289,97 @@ final class RequestQueueSenderTests: XCTestCase {
         XCTAssertEqual(times.count, 4)
         let gaps = zip(times, times.dropFirst()).map { $1.timeIntervalSince($0) }
         XCTAssertGreaterThanOrEqual(gaps[0], 0.045)
-        XCTAssertGreaterThanOrEqual(gaps[1], 0.095)
-        XCTAssertGreaterThanOrEqual(gaps[2], 0.19)
+        XCTAssertGreaterThanOrEqual(gaps[1], 0.045)
+        XCTAssertGreaterThanOrEqual(gaps[2], 0.045)
+    }
+
+    func testBackoffIsSpreadUpToALimitThatDoubles() {
+        for (attempt, limit) in [(1, Int64(30_000)), (2, 60_000), (4, 240_000), (5, 300_000), (50, 300_000)] {
+            let waits = (0..<2_000).map { _ in RequestQueueSender.backoffMs(attempts: attempt, firstInit: false) }
+            XCTAssertTrue(waits.allSatisfy { (1_000...limit).contains($0) }, "\(attempt)")
+            // Spread over the whole range, so phones that failed together do not come back together.
+            for part in 1...10 {
+                XCTAssertTrue(waits.contains { (limit * Int64(part - 1) / 10...limit * Int64(part) / 10).contains($0) }, "\(attempt) \(part)")
+            }
+        }
+        XCTAssertTrue((0..<2_000).allSatisfy { _ in (1_000...2_000).contains(RequestQueueSender.backoffMs(attempts: 1, firstInit: true)) })
+    }
+
+    func testNothingGoesOutBeforeTheTimeTheServerAskedFor() async {
+        markInitSent()
+        var calls = 0
+        QueueStubURLProtocol.reset { _, _ in
+            calls += 1
+            return calls == 1 ? .status(429, [:], headers: ["Retry-After": "2"]) : .status(200, [:])
+        }
+        for name in ["a", "b", "c"] { enqueue(.event, ["event_name": name]) }
+        let (first, _) = makeSender()
+        await first.kick()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        // An app open, and a restart with a new sender, keep to it too.
+        await first.kick(resetBackoff: true)
+        let (second, _) = makeSender()
+        await second.kick(resetBackoff: true)
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(QueueStubURLProtocol.sent.count, 1)
+        await first.waitUntilIdle()
+        await second.waitUntilIdle()
+        let times = QueueStubURLProtocol.sent.map(\.at)
+        XCTAssertGreaterThanOrEqual(times[1].timeIntervalSince(times[0]), 2)
+        XCTAssertEqual(store.count(), 0)
+    }
+
+    func testTheServersWaitCanBeSixHoursAndEndsWhenTheClockMovesBack() {
+        let pause = ServerPause(defaults: defaults), now: Int64 = 1_800_000_000_000, hour: Int64 = 3_600_000
+        XCTAssertNil(pause.until(now: now))
+        pause.start(now: now, waitMs: 6 * hour)
+        XCTAssertEqual(ServerPause(defaults: defaults).until(now: now + 5 * hour), now + 6 * hour)
+        XCTAssertEqual(pause.until(now: now - 1_000), now + 6 * hour)
+        XCTAssertNil(pause.until(now: now - hour))
+        XCTAssertNil(pause.until(now: now + 6 * hour))
+    }
+
+    func testEventsAndPaymentsCarryWhenTheyHappenedAndWhenTheyAreSent() async {
+        markInitSent()
+        let saved = Int64(Date().timeIntervalSince1970 * 1000) - 3_600_000
+        for (kind, body) in [
+            (QueuedRequestKind.event, ["event_name": "new", "event_timestamp": "2026-01-31T10:15:30.007Z"]),
+            (.event, ["event_name": "saved by an older sdk"]),
+            (.capturePayment, ["payment_id": "p"]),
+            (.setUserData, ["user_data": "u"])
+        ] {
+            store.insert(kind: kind.rawValue, payload: LinkrunnerSDK.queuePayload(for: body)!, priority: 0, now: saved)
+        }
+        let (sender, _) = makeSender()
+        await sender.kick()
+        await sender.waitUntilIdle()
+
+        let bodies = QueueStubURLProtocol.sent.map(\.body)
+        XCTAssertEqual(bodies.map { $0["event_timestamp"] as? String },
+                       ["2026-01-31T10:15:30.007Z", WireTime.string(saved), WireTime.string(saved), nil])
+        XCTAssertEqual(bodies.map { $0["sent_at"] != nil }, [true, true, true, false])
+        XCTAssertGreaterThan(bodies[1]["sent_at"] as? String ?? "", WireTime.string(saved + 3_500_000))
+    }
+
+    func testTimesAreUTCWithMilliseconds() {
+        XCTAssertEqual(WireTime.string(1_769_854_530_007), "2026-01-31T10:15:30.007Z")
+        XCTAssertEqual(WireTime.string(1_769_854_530_999), "2026-01-31T10:15:30.999Z")
+    }
+
+    func testRetryAfterIsReadAsSecondsOrADate() {
+        func ms(_ headers: [String: String]) -> Int64? {
+            RetryAfter.ms(from: HTTPURLResponse(url: URL(string: "https://x")!, statusCode: 429, httpVersion: nil, headerFields: headers)!)
+        }
+        let date = "Wed, 23 Dec 2026 10:00:00 GMT", sixHours: Int64 = 21_600_000
+        XCTAssertEqual(ms(["Retry-After": "30"]), 30_000)
+        XCTAssertEqual(ms(["retry-after": " 30 "]), 30_000)
+        XCTAssertEqual(ms(["Retry-After": "0"]), 1_000)
+        XCTAssertEqual(ms(["Retry-After": "-5"]), 1_000)
+        XCTAssertEqual(ms(["Retry-After": "\(Int64.max)"]), sixHours)
+        XCTAssertEqual(ms(["Date": date, "Retry-After": "Wed, 23 Dec 2026 10:02:00 GMT"]), 120_000)
+        XCTAssertEqual(ms(["Date": date, "Retry-After": "Wed, 23 Dec 2026 09:00:00 GMT"]), 1_000)
+        XCTAssertEqual(ms(["Date": date, "Retry-After": "Thu, 24 Dec 2026 10:00:00 GMT"]), sixHours)
+        for headers in [[:], ["Retry-After": ""], ["Retry-After": "soon"], ["Retry-After": "1.5"]] { XCTAssertNil(ms(headers)) }
     }
 
     func testClientErrorsDropTheRowAndMoveOn() async {
@@ -441,7 +532,7 @@ final class RequestQueueSenderTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 500_000_000)
                 throw URLError(.notConnectedToInternet)
             }
-            return (200, [:])
+            return QueueAnswer(status: 200)
         }
         let sender = RequestQueueSender(
             store: store,

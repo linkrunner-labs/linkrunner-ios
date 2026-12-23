@@ -305,7 +305,7 @@ final class EventQueueStoreTests: XCTestCase {
             project.use(token: "b")
             XCTAssertEqual(store.count(), 1)
             XCTAssertEqual(payloads(store), ["older sdk"])
-            if url != nil { XCTAssertNil(try store.newest(kind: "capture_payment")) }
+            if url != nil { XCTAssertNil(try store.newest(kinds: ["capture_payment"])) }
             XCTAssertNil(store.first(kind: "capture_payment"))
             project.use(token: "a")
             XCTAssertEqual(payloads(store), ["a"])
@@ -313,9 +313,9 @@ final class EventQueueStoreTests: XCTestCase {
     }
     func testNewestFailsWhenTheDatabaseCannotBeRead() throws {
         let store = EventQueueStore(fileURL: nil)
-        XCTAssertThrowsError(try store.newest(kind: "push_token"))
+        XCTAssertThrowsError(try store.newest(kinds: ["push_token"]))
         store.insert(kind: "push_token", payload: "a", priority: 0, now: 1)
-        XCTAssertEqual(try store.newest(kind: "push_token")?.payload, "a")
+        XCTAssertEqual(try store.newest(kinds: ["push_token"])?.payload, "a")
     }
 }
 

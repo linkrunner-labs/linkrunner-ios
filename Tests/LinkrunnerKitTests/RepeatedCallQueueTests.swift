@@ -1,10 +1,11 @@
 import XCTest
 @testable import LinkrunnerKit
 
-final class PushTokenQueueTests: XCTestCase {
+final class RepeatedCallQueueTests: XCTestCase {
 
     private final class World: @unchecked Sendable {
-        @Synchronized var now: Int64 = 1_000_000
+        @Synchronized var now: Int64 = 1_800_000_000_000
+        @Synchronized var installedAt: Int64 = 0
         @Synchronized var status = 200
         @Synchronized var project = "project"
         @Synchronized var sent: [String] = []
@@ -15,7 +16,7 @@ final class PushTokenQueueTests: XCTestCase {
     private var store: EventQueueStore!
     private var suite: String!
     private var defaults: UserDefaults!
-    private var tokens: PushTokenQueue!
+    private var calls: RepeatedCallQueue!
 
     override func setUpWithError() throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -24,7 +25,7 @@ final class PushTokenQueueTests: XCTestCase {
         store = EventQueueStore(fileURL: { file }, project: { CurrentProject.id(token: world.project) })
         suite = "push-token-tests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)
-        tokens = makeTokens()
+        calls = makeCalls()
     }
 
     override func tearDownWithError() throws {
@@ -32,21 +33,28 @@ final class PushTokenQueueTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    private func makeTokens() -> PushTokenQueue {
+    private func makeCalls() -> RepeatedCallQueue {
         let world = self.world
-        return PushTokenQueue(store: store, sent: SentPushToken(defaults: defaults, clock: { world.now }))
+        return RepeatedCallQueue(store: store, sent: SentCalls(defaults: defaults, clock: { world.now }), installedAt: { world.installedAt })
     }
 
     private func set(_ token: String, install: String = "install") {
-        let body: SendableDictionary = ["push_token": token, "platform": "IOS", "install_instance_id": install]
-        tokens.queueIfNeeded(body, projectToken: world.project) {
-            store.insert(kind: QueuedRequestKind.pushToken.rawValue, payload: LinkrunnerSDK.queuePayload(for: body)!,
-                         priority: EventQueueStore.priorityHigh, now: Int64(Date().timeIntervalSince1970 * 1000))
-        }
+        queue(.pushToken, ["push_token": token], install: install)
     }
 
+    private func queue(_ kind: QueuedRequestKind, _ data: SendableDictionary, install: String = "install") {
+        let body = data.merging(["platform": "IOS", "install_instance_id": install, "device_data": ["t": UUID().uuidString]]) { a, _ in a }
+        let insert = { _ = self.store.insert(kind: kind.rawValue, payload: LinkrunnerSDK.queuePayload(for: body)!,
+                                             priority: EventQueueStore.priorityHigh, now: Int64(Date().timeIntervalSince1970 * 1000)) }
+        guard let call = RepeatedCall(kind: kind) else { return insert() }
+        calls.queueIfNeeded(call, body: body, projectToken: world.project, insert: insert)
+    }
+
+    private func user(_ name: String) { queue(.setUserData, ["user_data": ["id": "1", "name": name, "is_first_time_user": true, "n": 1.5] as SendableDictionary]) }
+    private func clevertap(_ id: String) { queue(.integrations, ["integration_info": ["clevertap_id": id] as SendableDictionary]) }
+
     private func drain() async {
-        let world = self.world, tokens = self.tokens!
+        let world = self.world, calls = self.calls!
         let gate = InitGate(defaults: defaults)
         gate.markSent(installId: "install")
         let sender = RequestQueueSender(
@@ -54,12 +62,15 @@ final class PushTokenQueueTests: XCTestCase {
             gate: gate,
             transport: { _, body in
                 let status = world.status
-                if status == 200 { world.$sent.withLock { $0.append(body["push_token"] as? String ?? "") } }
-                return (status, nil)
+                let data = (body["user_data"] ?? body["integration_info"]) as? [String: Any]
+                let label = (body["push_token"] ?? data?["name"] ?? data?["clevertap_id"] ?? body["user_id"]) as? String
+                if status == 200 { world.$sent.withLock { $0.append(label ?? "") } }
+                return QueueAnswer(status: status)
             },
             tokenProvider: { world.project },
             installIdProvider: { "install" },
-            onSent: { kind, body in if kind == .pushToken { tokens.onSent(body) } },
+            onSent: { kind, body in calls.onAccepted(kind, body: body) },
+            serverPause: ServerPause(defaults: defaults),
             config: .init(minIntervalMs: 0, backoffBaseMs: 20, backoffMaxMs: 200, initWaitMs: 300, gatePollMs: 20)
         )
         await sender.kick()
@@ -70,7 +81,7 @@ final class PushTokenQueueTests: XCTestCase {
         for _ in 0..<10 {
             set("a")
             await drain()
-            tokens = makeTokens()
+            calls = makeCalls()
         }
         XCTAssertEqual(world.sent, ["a"])
     }
@@ -110,7 +121,7 @@ final class PushTokenQueueTests: XCTestCase {
 
     func testSentAgainAfterSevenDaysOrAClockMovedBack() async {
         set("a"); await drain()
-        world.now += SentPushToken.resendAfterMs - 1
+        world.now += RepeatedCall.pushToken.resendAfterMs - 1
         set("a"); await drain()
         XCTAssertEqual(world.sent, ["a"])
         world.now += 1
@@ -131,7 +142,7 @@ final class PushTokenQueueTests: XCTestCase {
 
     func testOnlyAHashIsSaved() async {
         set("apns-token"); await drain()
-        let saved = defaults.string(forKey: SentPushToken.sentKey)
+        let saved = defaults.string(forKey: SentCalls.sentKey(.pushToken))
         XCTAssertEqual(saved?.count, 64)
         XCTAssertFalse(saved?.contains("apns-token") ?? true)
     }
@@ -139,7 +150,7 @@ final class PushTokenQueueTests: XCTestCase {
     func testNewestIsTheLastSavedRowOfItsKind() throws {
         set("a"); set("b")
         store.insert(kind: QueuedRequestKind.event.rawValue, payload: "{}", priority: 1, now: 1)
-        XCTAssertTrue(try store.newest(kind: QueuedRequestKind.pushToken.rawValue)!.payload.contains("\"b\""))
+        XCTAssertTrue(try store.newest(kinds: [QueuedRequestKind.pushToken.rawValue])!.payload.contains("\"b\""))
         XCTAssertTrue(store.first()!.payload.contains("\"a\""))
     }
 
@@ -155,8 +166,59 @@ final class PushTokenQueueTests: XCTestCase {
     func testAQueueThatCannotBeReadSendsTheToken() async {
         set("a"); await drain()
         store = EventQueueStore(fileURL: nil)
-        tokens = makeTokens()
+        calls = makeCalls()
         set("a")
         XCTAssertEqual(store.count(), 1)
+    }
+
+    func testUnchangedUserDataAndIntegrationsAreSentOnce() async {
+        for _ in 0..<5 {
+            user("A"); clevertap("ct")
+            await drain()
+            calls = makeCalls()
+        }
+        XCTAssertEqual(world.sent, ["A", "ct"])
+    }
+
+    func testUserDataChangedAndChangedBackIsSentInOrder() async {
+        for name in ["A", "A", "B", "B", "A", "A"] { user(name) }
+        XCTAssertEqual(store.count(), 3)
+        await drain()
+        XCTAssertEqual(world.sent, ["A", "B", "A"])
+    }
+
+    func testUserDataAndIntegrationsAreSentAgainAfterADay() async {
+        user("A"); clevertap("ct"); await drain()
+        world.now += 24 * 60 * 60 * 1000 - 1
+        user("A"); clevertap("ct"); await drain()
+        XCTAssertEqual(world.sent, ["A", "ct"])
+        world.now += 1
+        user("A"); clevertap("ct"); await drain()
+        XCTAssertEqual(world.sent, ["A", "ct", "A", "ct"])
+    }
+
+    func testEveryCallOfANewInstallIsSentOnItsFirstDay() async {
+        world.installedAt = world.now
+        for _ in 0..<3 { user("A"); clevertap("ct"); set("token"); await drain() }
+        XCTAssertEqual(world.sent, ["A", "ct", "token", "A", "ct", "A", "ct"])
+        world.now += 24 * 60 * 60 * 1000
+        for _ in 0..<3 { user("A"); await drain() }
+        XCTAssertEqual(world.sent.count, 8)
+    }
+
+    func testSignupOrANewUserIdSendsUserDataAgain() async {
+        user("A"); await drain()
+        queue(.setCustomerUserId, ["user_id": "2"]); await drain()
+        user("A"); await drain()
+        queue(.signup, ["user_data": ["id": "1", "name": "S"] as SendableDictionary])
+        user("A"); user("A"); await drain()
+        XCTAssertEqual(world.sent, ["A", "2", "A", "S", "A"])
+    }
+
+    func testADeepLinkSendsUserDataAndIntegrationsAgainButNotThePushToken() async {
+        user("A"); clevertap("ct"); set("token"); await drain()
+        calls.onDeeplink()
+        user("A"); clevertap("ct"); set("token"); await drain()
+        XCTAssertEqual(world.sent, ["A", "ct", "token", "A", "ct"])
     }
 }

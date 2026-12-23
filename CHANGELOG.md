@@ -11,15 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `device_data.started_in_background` on init: `true` when a push or background task started the app before the user opened it. It is not sent with the first init after an install.
 - Every request now also sends the project token and install id as headers, `X-LR-Project-Token` and `X-LR-Install-Id`. Request bodies and signatures are unchanged. A value with characters a header cannot carry is left out, and the request is still sent.
+- Events and payments carry `event_timestamp`, the time the app tracked them, and `sent_at`, the time of this try. An event sent late, for example after being offline, can then be dated correctly once the server reads them.
 
 ### Changed
 
-- Requests that cannot be sent are kept for 30 days instead of 7.
 - Every event gets an `event_id` when you don't pass one, so an event that is sent twice is counted once.
 - A 401 or 403 response is tried 5 times before the request is dropped. The count is kept when the app restarts. Failures while offline or with a server error do not count towards the 5.
 - Init is sent once per app open. When `initialize` runs in the background (a push, a background task), its init waits in memory and is sent when the app is opened, and `initialize` returns at once. The first init after an install is always sent right away. App opens, active users and retention will be lower for apps that receive many pushes, because pushes were counted as app opens before.
 - Calling `initialize` again in the same app open does not send another init unless `token`, `disableIdfa` or `privacyMode` is different.
+- `setUserData` and `setAdditionalData` skip data the server already has, or that is already waiting to be sent. They are sent again when the data, project token or install id changes, after `signup`, a new customer user id or a deep link (`setAdditionalData`: only after a deep link), and once 24 hours have passed. In the first 24 hours after install every call is sent, since attribution can still change.
 - `setPushToken` skips a push token the server already has, or that is already waiting to be sent. It is sent again when the push token, project token or install id changes, and once 7 days have passed since it was last sent.
+- A failed request is tried again after a random wait of up to 30 seconds, and that limit doubles each time up to 5 minutes. Before, every device waited 1 second and then the same steps, so they all came back together. The first init after an install still starts with up to 2 seconds.
+- `Retry-After` from the server is followed, up to 6 hours, also after a restart and when the app is opened.
+- When a push or background task starts the app, waiting requests keep their retry time. They are still sent right away when the user opens the app.
+- `handleDeeplink` spreads its retries, and follows `Retry-After` up to 16 seconds. A longer one ends the call.
 - `getAttributionData` returns the answer saved on the device when the app is in the background, and once an answer was received 24 hours or more after install. In that second case the saved answer is refreshed once per app open, 5 to 30 seconds later. With nothing saved it asks the server, as before.
 
 ### Fixed
@@ -32,8 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The saved queue is no longer deleted when its file cannot be opened, for example before the first unlock after a restart. New requests stay in memory and are saved once the file opens. Only a corrupt file is recreated.
 - A request that was sent but could not be removed from the queue is no longer sent again in the same session.
 - When the queue is full, a plain event no longer pushes out a payment or user data, and an init is dropped last.
-- A request that passes 30 days while it is being retried is dropped instead of sent.
-- Requests saved for one project are never sent to another. After `initialize` with a different token they wait on the device until that project is used again, for up to 30 days.
+- A request that passes 7 days while it is being retried is dropped instead of sent.
+- Requests saved for one project are never sent to another. After `initialize` with a different token they wait on the device until that project is used again, for up to 7 days.
 
 ## [5.3.2] - 2026-12-10
 
