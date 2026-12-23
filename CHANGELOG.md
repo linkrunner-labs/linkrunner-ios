@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A 401 or 403 response is tried 5 times before the request is dropped. Failures while offline or with a server error do not count towards the 5.
 - Init is sent once per app open. When `initialize` runs in the background (a push, a background task), its init waits in memory and is sent when the app is opened, and `initialize` returns at once. The first init after an install is always sent right away. App opens, active users and retention will be lower for apps that receive many pushes, because pushes were counted as app opens before.
 - Calling `initialize` again in the same app open does not send another init unless `token`, `disableIdfa` or `privacyMode` is different.
+- `setPushToken` skips a push token the server already has, or that is already waiting to be sent. It is sent again when the push token, project token or install id changes, and once 7 days have passed since it was last sent.
 - `getAttributionData` returns the answer saved on the device when the app is in the background, and once an answer was received 24 hours or more after install. In that second case the saved answer is refreshed once per app open, 5 to 30 seconds later. With nothing saved it asks the server, as before.
 
 ### Fixed
