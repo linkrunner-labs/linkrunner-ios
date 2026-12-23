@@ -391,6 +391,27 @@ final class RequestQueueSenderTests: XCTestCase {
         XCTAssertEqual(QueueStubURLProtocol.sent.count, 1)
         XCTAssertEqual(store.count(), 0)
     }
+    func testAPaymentSavedForOneProjectIsNeverSentAfterASwitch() async {
+        markInitSent()
+        let project = CurrentProject(), file = dir.appendingPathComponent("p.sqlite")
+        store = EventQueueStore(fileURL: { file }, project: { project.id })
+        project.use(token: "tok_a")
+        enqueue(.capturePayment, ["payment_id": "a"], priority: 0)
+        project.use(token: "tok_b")
+        enqueue(.capturePayment, ["payment_id": "b"], priority: 0)
+
+        for token in ["tok_b", "tok_a"] {
+            project.use(token: token)
+            let (sender, _) = makeSender(token: token)
+            await sender.kick()
+            await sender.waitUntilIdle()
+        }
+
+        let sent = QueueStubURLProtocol.sent
+        XCTAssertEqual(sent.map { $0.body["payment_id"] as? String }, ["b", "a"])
+        XCTAssertEqual(sent.map { $0.body["token"] as? String }, ["tok_b", "tok_a"])
+        XCTAssertFalse(sent.contains { $0.body["project"] != nil })
+    }
     func testKickWithResetWakesALongBackoff() async {
         markInitSent()
         var calls = 0

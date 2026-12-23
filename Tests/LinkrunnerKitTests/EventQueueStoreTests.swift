@@ -294,6 +294,23 @@ final class EventQueueStoreTests: XCTestCase {
         XCTAssertEqual(payloads(makeStore()), ["old", "new", "older sdk"])
     }
 
+    func testRowsOfAnotherProjectWaitOnDiskAndInMemory() throws {
+        let file = dir.appendingPathComponent("q.sqlite")
+        for url in [file, nil] {
+            let project = CurrentProject()
+            let store = EventQueueStore(fileURL: { url }, project: { project.id })
+            store.insert(kind: "event", payload: "older sdk", priority: 1, now: 1)
+            project.use(token: "a")
+            store.insert(kind: "capture_payment", payload: "a", priority: 0, now: 1)
+            project.use(token: "b")
+            XCTAssertEqual(store.count(), 1)
+            XCTAssertEqual(payloads(store), ["older sdk"])
+            if url != nil { XCTAssertNil(try store.newest(kind: "capture_payment")) }
+            XCTAssertNil(store.first(kind: "capture_payment"))
+            project.use(token: "a")
+            XCTAssertEqual(payloads(store), ["a"])
+        }
+    }
     func testNewestFailsWhenTheDatabaseCannotBeRead() throws {
         let store = EventQueueStore(fileURL: nil)
         XCTAssertThrowsError(try store.newest(kind: "push_token"))

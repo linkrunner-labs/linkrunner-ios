@@ -20,7 +20,8 @@ final class PushTokenQueueTests: XCTestCase {
     override func setUpWithError() throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        store = EventQueueStore(fileURL: dir.appendingPathComponent("q.sqlite"))
+        let file = dir.appendingPathComponent("q.sqlite"), world = self.world
+        store = EventQueueStore(fileURL: { file }, project: { CurrentProject.id(token: world.project) })
         suite = "push-token-tests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)
         tokens = makeTokens()
@@ -146,7 +147,9 @@ final class PushTokenQueueTests: XCTestCase {
         set("a")
         world.project = "project-2"
         set("a"); set("a")
-        XCTAssertEqual(store.count(), 2)
+        XCTAssertEqual(store.count(), 1)
+        world.project = "project"
+        XCTAssertEqual(store.count(), 1)
     }
 
     func testAQueueThatCannotBeReadSendsTheToken() async {

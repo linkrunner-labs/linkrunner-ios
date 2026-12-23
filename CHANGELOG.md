@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request that was sent but could not be removed from the queue is no longer sent again in the same session.
 - When the queue is full, a plain event no longer pushes out a payment or user data, and an init is dropped last.
 - A request that passes 30 days while it is being retried is dropped instead of sent.
+- Requests saved for one project are never sent to another. After `initialize` with a different token they wait on the device until that project is used again, for up to 30 days.
 
 ## [5.3.2] - 2026-12-10
 
