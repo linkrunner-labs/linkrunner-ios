@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import LinkrunnerKit
 
@@ -77,9 +78,9 @@ final class EventQueueStoreTests: XCTestCase {
         XCTAssertEqual(store.first()?.payload, String(repeating: "b", count: 10))
     }
 
-    func testPurgeRemovesRowsOlderThanSevenDays() {
+    func testPurgeRemovesRowsOlderThanThirtyDays() {
         let store = makeStore()
-        let now: Int64 = 10 * 24 * 60 * 60 * 1000
+        let now: Int64 = 40 * 24 * 60 * 60 * 1000
         store.insert(kind: "event", payload: "{\"old\":1}", priority: 1, now: now - EventQueueStore.ttlMs - 1)
         store.insert(kind: "event", payload: "{\"new\":1}", priority: 1, now: now - 1000)
 
@@ -138,6 +139,82 @@ final class EventQueueStoreTests: XCTestCase {
         XCTAssertEqual(store.count(), 5)
     }
 
+    private final class Clock: @unchecked Sendable { var now: Int64 = 1_000 }
+
+    /// A directory at the database path cannot be opened, like a file on a phone that is still locked.
+    private func lockedStore(_ clock: Clock) throws -> (EventQueueStore, unlock: () throws -> Void) {
+        let url = dir.appendingPathComponent("q.sqlite")
+        let saved = dir.appendingPathComponent("saved.sqlite")
+        makeStore().insert(kind: "event", payload: "{\"n\":\"disk\"}", priority: 1, now: 1)
+        try? FileManager.default.removeItem(atPath: url.path + "-wal")
+        try? FileManager.default.removeItem(atPath: url.path + "-shm")
+        try FileManager.default.moveItem(at: url, to: saved)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        let store = EventQueueStore(fileURL: { url }, clock: { clock.now })
+        return (store, {
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: saved, to: url)
+        })
+    }
+
+    func testALockedFileIsKeptAndMemoryRowsAreSavedAfterUnlock() throws {
+        let clock = Clock()
+        let (store, unlock) = try lockedStore(clock)
+        store.insert(kind: "event", payload: "{\"n\":\"locked\"}", priority: 1, now: 2)
+        XCTAssertFalse(store.isPersistent)
+        XCTAssertEqual(store.count(), 1)
+
+        try unlock()
+        XCTAssertFalse(store.isPersistent, "waits before trying again")
+        clock.now += EventQueueStore.reopenIntervalMs
+        XCTAssertTrue(store.isPersistent)
+        XCTAssertEqual(makeStore().count(), 2)
+        XCTAssertEqual(store.first()?.payload, "{\"n\":\"disk\"}")
+    }
+
+    func testUnlockIsPickedUpAtOnceByResetBackoff() throws {
+        let (store, unlock) = try lockedStore(Clock())
+        XCTAssertFalse(store.isPersistent)
+        try unlock()
+        store.resetBackoff(now: 5)
+        XCTAssertTrue(store.isPersistent)
+    }
+
+    func testARowBeingSentWhenItMovesToDiskIsDeletedOnce() throws {
+        let clock = Clock()
+        let (store, unlock) = try lockedStore(clock)
+        store.insert(kind: "event", payload: "{\"n\":\"sending\"}", priority: 1, now: 2)
+        let sending = store.first()!
+        XCTAssertLessThan(sending.id, 0)
+        try unlock()
+        store.resetBackoff(now: 5)
+        XCTAssertEqual(store.count(), 2)
+        store.delete(id: sending.id)
+        XCTAssertEqual(store.count(), 1)
+        XCTAssertEqual(store.first()?.payload, "{\"n\":\"disk\"}")
+    }
+
+    func testARowWhoseDeleteFailedIsNotSentAgain() throws {
+        let clock = Clock()
+        let url = dir.appendingPathComponent("q.sqlite")
+        let store = EventQueueStore(fileURL: { url }, clock: { clock.now })
+        store.insert(kind: "event", payload: "{\"n\":1}", priority: 1, now: 1)
+        store.insert(kind: "event", payload: "{\"n\":2}", priority: 1, now: 2)
+        let sent = store.first()!
+
+        var other: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &other), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
+        store.delete(id: sent.id)
+        XCTAssertNil(store.first(), "closed until the next try")
+        XCTAssertEqual(sqlite3_exec(other, "COMMIT", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(other)
+
+        clock.now += EventQueueStore.reopenIntervalMs
+        XCTAssertEqual(store.first()?.payload, "{\"n\":2}")
+        XCTAssertEqual(store.count(), 1)
+    }
+
     func testNilPathKeepsRowsInMemory() {
         let store = EventQueueStore(fileURL: nil)
         store.insert(kind: "event", payload: "{}", priority: 1, now: 1)
@@ -159,5 +236,27 @@ final class EventQueueStoreTests: XCTestCase {
 
     func testQueuePayloadRejectsInvalidJson() {
         XCTAssertNil(LinkrunnerSDK.queuePayload(for: ["bad": Date()]))
+    }
+}
+
+final class HeldRequestsTests: XCTestCase {
+    private func request(_ kind: QueuedRequestKind, _ name: String) -> HeldRequest {
+        HeldRequest(kind: kind, body: ["n": name], priority: kind == .event ? EventQueueStore.priorityLow : EventQueueStore.priorityHigh)
+    }
+
+    func testCallsBeforeInitializeAreHandedOverOnceInOrder() {
+        let held = HeldRequests()
+        XCTAssertTrue(held.hold(request(.signup, "s")))
+        XCTAssertTrue(held.hold(request(.event, "e")))
+        XCTAssertEqual(held.release().compactMap { $0.body["n"] as? String }, ["s", "e"])
+        XCTAssertFalse(held.hold(request(.event, "late")))
+        XCTAssertTrue(held.release().isEmpty)
+    }
+
+    func testAFullListDropsTheOldestEventBeforeASignup() {
+        let held = HeldRequests(maxRequests: 3)
+        _ = held.hold(request(.signup, "s"))
+        for name in ["a", "b", "c"] { _ = held.hold(request(.event, name)) }
+        XCTAssertEqual(held.release().compactMap { $0.body["n"] as? String }, ["s", "b", "c"])
     }
 }

@@ -37,6 +37,43 @@ enum QueuedRequestKind: String, CaseIterable, Sendable {
     }
 }
 
+/// A call made before `initialize`, complete except for its device data.
+struct HeldRequest {
+    let kind: QueuedRequestKind
+    let body: SendableDictionary
+    let priority: Int
+}
+
+/// Calls made before `initialize`, in order. Memory only, so no request is saved for an app that never initializes.
+final class HeldRequests: @unchecked Sendable {
+    private let maxRequests: Int
+    private let lock = NSLock()
+    private var requests: [HeldRequest] = []
+    private var released = false
+
+    init(maxRequests: Int = 500) {
+        self.maxRequests = maxRequests
+    }
+
+    /// False once `initialize` has set the token: the caller then queues the request itself.
+    func hold(_ request: HeldRequest) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !released else { return false }
+        if requests.count >= maxRequests {
+            requests.remove(at: requests.firstIndex { $0.priority == EventQueueStore.priorityLow } ?? 0)
+        }
+        requests.append(request)
+        return true
+    }
+
+    func release() -> [HeldRequest] {
+        lock.lock(); defer { lock.unlock() }
+        released = true
+        defer { requests = [] }
+        return requests
+    }
+}
+
 /// Holds non-init requests until the backend has answered init for this install.
 final class InitGate: @unchecked Sendable {
     static let storageKey = "linkrunner_init_sent_install_id"
@@ -98,6 +135,8 @@ actor RequestQueueSender {
         var backoffBaseMs: Int64 = 1_000
         var backoffMaxMs: Int64 = 300_000
         var initWaitMs: Int64 = 30_000
+        /// A 401 or 403 can be a short key or firewall problem, so it gets a few tries.
+        var maxAuthAttempts = 5
         var gatePollMs: Int64 = 200
     }
 
@@ -117,6 +156,8 @@ actor RequestQueueSender {
     private var resetPending = false
     private var lastSendAt: Int64 = 0
     private var gateWaitStartedAt: Int64?
+    /// 401 and 403 answers per row; offline and server failures must not use up these tries.
+    private var authFailures: [Int64: Int] = [:]
     private var idleHandler: (@Sendable () -> Void)?
 
     init(
@@ -242,11 +283,13 @@ actor RequestQueueSender {
             let result = try await transport(kind.endpoint, body)
             status = result.0
             response = result.1
-            outcome = Self.classify(status: status)
+            if status == 401 || status == 403 { authFailures[row.id, default: 0] += 1 }
+            outcome = Self.classify(status: status, canRetryAuth: authFailures[row.id, default: 0] < config.maxAuthAttempts)
         } catch {
             outcome = Self.classify(error: error)
         }
 
+        if outcome != .retry { authFailures[row.id] = nil }
         switch outcome {
         case .sent:
             store.delete(id: row.id)
@@ -267,9 +310,10 @@ actor RequestQueueSender {
         #endif
     }
 
-    static func classify(status: Int) -> QueueSendOutcome {
+    static func classify(status: Int, canRetryAuth: Bool) -> QueueSendOutcome {
         switch status {
         case 200..<300: return .sent
+        case 401, 403: return canRetryAuth ? .retry : .drop
         case 408, 429, 500..<600: return .retry
         default: return .drop
         }

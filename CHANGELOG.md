@@ -5,6 +5,31 @@ All notable changes to the LinkRunner iOS SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.4.0] - 2026-12-23
+
+### Added
+
+- `device_data.started_in_background` on init: `true` when a push or background task started the app before the user opened it. It is not sent with the first init after an install.
+- Every request now also sends the project token and install id as headers, `X-LR-Project-Token` and `X-LR-Install-Id`. Request bodies and signatures are unchanged. A value with characters a header cannot carry is left out, and the request is still sent.
+
+### Changed
+
+- Requests that cannot be sent are kept for 30 days instead of 7.
+- Every event gets an `event_id` when you don't pass one, so an event that is sent twice is counted once.
+- A 401 or 403 response is tried 5 times before the request is dropped. Failures while offline or with a server error do not count towards the 5.
+- Init is sent once per app open. When `initialize` runs in the background (a push, a background task), its init waits in memory and is sent when the app is opened, and `initialize` returns at once. The first init after an install is always sent right away. App opens, active users and retention will be lower for apps that receive many pushes, because pushes were counted as app opens before.
+- Calling `initialize` again in the same app open does not send another init unless `token`, `disableIdfa` or `privacyMode` is different.
+- `getAttributionData` returns the answer saved on the device when the app is in the background, and once an answer was received 24 hours or more after install. In that second case the saved answer is refreshed once per app open, 5 to 30 seconds later. With nothing saved it asks the server, as before.
+
+### Fixed
+
+- `trackEvent`, `signup`, `setUserData`, `setCustomerUserId`, `setAdditionalData`, `setPushToken`, `capturePayment` and `removePayment` called before `initialize` are kept in memory and sent after it. Before, they were dropped.
+- Events, payments and user data tracked while the App Tracking Transparency prompt is open are saved right away instead of after the user answers.
+- Calls made at the same time on a new install always get the same install id. Before, two of them could each create one.
+- Requests queued before a relaunch are no longer sent unsigned. `initialize` set the token before request signing, so a request sent in between had no signature headers. Signing is now set first.
+- The saved queue is no longer deleted when its file cannot be opened, for example before the first unlock after a restart. New requests stay in memory and are saved once the file opens. Only a corrupt file is recreated.
+- A request that was sent but could not be removed from the queue is no longer sent again in the same session.
+
 ## [5.3.2] - 2026-12-10
 
 ### Fixed

@@ -15,7 +15,7 @@ Install with Swift Package Manager: add `https://github.com/linkrunner-labs/link
 LinkrunnerKit is no longer published to CocoaPods. Trunk became read-only on 2 December 2026, so 5.3.1 is the last version there. To stay on CocoaPods, point the pod at a GitHub tag:
 
 ```ruby
-pod 'LinkrunnerKit', :git => 'https://github.com/linkrunner-labs/linkrunner-ios.git', :tag => '5.3.2'
+pod 'LinkrunnerKit', :git => 'https://github.com/linkrunner-labs/linkrunner-ios.git', :tag => '5.4.0'
 ```
 
 The React Native, Expo, Flutter, Capacitor and Cordova plugins bring the SDK with them, so apps using them don't add LinkrunnerKit themselves.

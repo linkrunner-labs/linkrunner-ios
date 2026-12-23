@@ -273,7 +273,7 @@ final class RequestQueueSenderTests: XCTestCase {
         await sender.kick()
         await sender.waitUntilIdle()
 
-        XCTAssertEqual(QueueStubURLProtocol.sent.map(\.path), ["/api/client/init", "/api/client/capture-event"])
+        XCTAssertEqual(QueueStubURLProtocol.sent.map(\.path), Array(repeating: "/api/client/init", count: 5) + ["/api/client/capture-event"])
         XCTAssertFalse(gate.isSent(installId: "install_1"))
         XCTAssertTrue(gate.isOpen(installId: "install_1"))
     }
@@ -371,14 +371,64 @@ final class RequestQueueSenderTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
     }
 
+    func testOfflineFailuresDoNotUseUpTheAuthTries() async {
+        markInitSent()
+        var calls = 0
+        QueueStubURLProtocol.reset { _, _ in
+            calls += 1
+            if calls <= 10 { return .error(.notConnectedToInternet) }
+            return calls < 15 ? .status(403, [:]) : .status(200, [:])
+        }
+        enqueue(.capturePayment, ["payment_id": "p"])
+        let (sender, _) = makeSender()
+
+        await sender.kick()
+        await sender.waitUntilIdle()
+
+        XCTAssertEqual(QueueStubURLProtocol.sent.count, 15)
+        XCTAssertEqual(store.count(), 0)
+    }
+
+    func testARefusedRowIsDroppedAfterFiveAuthErrors() async {
+        markInitSent()
+        QueueStubURLProtocol.reset { _, _ in .status(403, [:]) }
+        enqueue(.event, ["event_name": "a"])
+        let (sender, _) = makeSender()
+
+        await sender.kick()
+        await sender.waitUntilIdle()
+
+        XCTAssertEqual(QueueStubURLProtocol.sent.count, 5)
+        XCTAssertEqual(store.count(), 0)
+    }
+
+    func testAnAuthErrorThatClearsLosesNothing() async {
+        markInitSent()
+        var calls = 0
+        QueueStubURLProtocol.reset { _, _ in
+            calls += 1
+            return calls < 3 ? .status(403, [:]) : .status(200, [:])
+        }
+        enqueue(.event, ["event_name": "a", "event_id": "id-1"])
+        let (sender, _) = makeSender()
+
+        await sender.kick()
+        await sender.waitUntilIdle()
+
+        XCTAssertEqual(QueueStubURLProtocol.sent.map { $0.body["event_id"] as? String }, ["id-1", "id-1", "id-1"])
+        XCTAssertEqual(store.count(), 0)
+    }
+
     func testRetryClassification() {
-        XCTAssertEqual(RequestQueueSender.classify(status: 200), .sent)
-        XCTAssertEqual(RequestQueueSender.classify(status: 201), .sent)
-        XCTAssertEqual(RequestQueueSender.classify(status: 408), .retry)
-        XCTAssertEqual(RequestQueueSender.classify(status: 429), .retry)
-        XCTAssertEqual(RequestQueueSender.classify(status: 502), .retry)
-        XCTAssertEqual(RequestQueueSender.classify(status: 400), .drop)
-        XCTAssertEqual(RequestQueueSender.classify(status: 403), .drop)
+        XCTAssertEqual(RequestQueueSender.classify(status: 200, canRetryAuth: false), .sent)
+        XCTAssertEqual(RequestQueueSender.classify(status: 201, canRetryAuth: false), .sent)
+        XCTAssertEqual(RequestQueueSender.classify(status: 408, canRetryAuth: false), .retry)
+        XCTAssertEqual(RequestQueueSender.classify(status: 429, canRetryAuth: false), .retry)
+        XCTAssertEqual(RequestQueueSender.classify(status: 502, canRetryAuth: false), .retry)
+        XCTAssertEqual(RequestQueueSender.classify(status: 400, canRetryAuth: false), .drop)
+        XCTAssertEqual(RequestQueueSender.classify(status: 403, canRetryAuth: false), .drop)
+        XCTAssertEqual(RequestQueueSender.classify(status: 401, canRetryAuth: true), .retry)
+        XCTAssertEqual(RequestQueueSender.classify(status: 400, canRetryAuth: true), .drop)
         XCTAssertEqual(RequestQueueSender.classify(error: URLError(.notConnectedToInternet)), .retry)
         XCTAssertEqual(RequestQueueSender.classify(error: URLError(.secureConnectionFailed)), .retry)
         XCTAssertEqual(RequestQueueSender.classify(error: URLError(.badURL)), .drop)
