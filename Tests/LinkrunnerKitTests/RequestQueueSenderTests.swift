@@ -68,6 +68,12 @@ private final class SteppingClock: @unchecked Sendable {
     func moveBackAnHour() { if offset == 0 { offset = -3_600_000 } }
 }
 
+private final class ExpiringClock: @unchecked Sendable {
+    @Synchronized private var offset: Int64 = 0
+    var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) + offset }
+    func expire() { offset = EventQueueStore.ttlMs + 60_000 }
+}
+
 final class RequestQueueSenderTests: XCTestCase {
 
     private var dir: URL!
@@ -357,6 +363,34 @@ final class RequestQueueSenderTests: XCTestCase {
         XCTAssertEqual(QueueStubURLProtocol.sent.compactMap { $0.body["event_name"] as? String }, ["fresh"])
     }
 
+    func testARowThatExpiresBetweenTriesIsNotSentAgain() async {
+        markInitSent()
+        let clock = ExpiringClock()
+        QueueStubURLProtocol.reset { _, _ in clock.expire(); return .status(503, [:]) }
+        enqueue(.event, ["event_name": "a"])
+        let (sender, _) = makeSender(clock: { clock.now })
+
+        await sender.kick()
+        await sender.waitUntilIdle()
+
+        XCTAssertEqual(QueueStubURLProtocol.sent.count, 1)
+        XCTAssertEqual(store.count(), 0)
+    }
+
+    func testAuthTriesAreCountedAcrossRestarts() async {
+        markInitSent()
+        QueueStubURLProtocol.reset { _, _ in .status(401, [:]) }
+        enqueue(.capturePayment, ["payment_id": "p"], priority: 0)
+        store.scheduleRetry(id: store.first()!.id, attempts: 4, nextAttemptAt: 0, authFailures: 4)
+        store = EventQueueStore(fileURL: dir.appendingPathComponent("q.sqlite"))
+        let (sender, _) = makeSender()
+
+        await sender.kick()
+        await sender.waitUntilIdle()
+
+        XCTAssertEqual(QueueStubURLProtocol.sent.count, 1)
+        XCTAssertEqual(store.count(), 0)
+    }
     func testKickWithResetWakesALongBackoff() async {
         markInitSent()
         var calls = 0

@@ -237,6 +237,69 @@ final class EventQueueStoreTests: XCTestCase {
     func testQueuePayloadRejectsInvalidJson() {
         XCTAssertNil(LinkrunnerSDK.queuePayload(for: ["bad": Date()]))
     }
+    private func payloads(_ store: EventQueueStore) -> [String] {
+        var out: [String] = []
+        while let row = store.first() { out.append(row.payload); store.delete(id: row.id) }
+        return out
+    }
+
+    func testAnEventNeverPushesOutAPaymentOnDiskOrInMemory() {
+        for store in [makeStore(maxRows: 2), EventQueueStore(fileURL: nil, maxMemoryRows: 2)] {
+            store.insert(kind: "capture_payment", payload: "p1", priority: 0, now: 1)
+            store.insert(kind: "capture_payment", payload: "p2", priority: 0, now: 2)
+            XCTAssertFalse(store.insert(kind: "event", payload: "e", priority: 1, now: 3))
+            XCTAssertEqual(payloads(store), ["p1", "p2"])
+        }
+    }
+
+    func testAFullQueueDropsAPaymentBeforeTheInitOnDiskOrInMemory() {
+        for store in [makeStore(maxRows: 2), EventQueueStore(fileURL: nil, maxMemoryRows: 2)] {
+            store.insert(kind: "init", payload: "i", priority: 0, now: 1)
+            store.insert(kind: "capture_payment", payload: "p1", priority: 0, now: 2)
+            store.insert(kind: "capture_payment", payload: "p2", priority: 0, now: 3)
+            XCTAssertEqual(payloads(store), ["i", "p2"])
+        }
+    }
+
+    func testAuthFailuresSurviveReopen() {
+        let store = makeStore()
+        store.insert(kind: "event", payload: "{}", priority: 1, now: 1)
+        store.scheduleRetry(id: store.first()!.id, attempts: 4, nextAttemptAt: 5, authFailures: 2)
+        XCTAssertEqual(makeStore().first()?.authFailures, 2)
+    }
+
+    /// Runs `sql` on the queue file without the SDK, as another SDK version would.
+    private func runOnFile(_ sql: String) {
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dir.appendingPathComponent("q.sqlite").path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+    }
+
+    func testAFileFromAnOlderSDKKeepsItsRowsAndStillWorksForThatSDK() {
+        let oldInsert = "INSERT INTO queue (kind, payload, created_at, attempts, next_attempt_at, priority) VALUES "
+        runOnFile("""
+        CREATE TABLE queue (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL,
+            created_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER NOT NULL, priority INTEGER NOT NULL);
+        \(oldInsert) ('capture_payment', 'old', 1, 3, 1, 0);
+        """)
+        do {
+            let store = makeStore()
+            XCTAssertTrue(store.isPersistent)
+            XCTAssertEqual(store.first()?.attempts, 3)
+            XCTAssertEqual(store.first()?.authFailures, 0)
+            store.insert(kind: "event", payload: "new", priority: 1, now: 2)
+        }
+        runOnFile("\(oldInsert) ('signup', 'older sdk', 3, 0, 3, 0)")
+        XCTAssertEqual(payloads(makeStore()), ["old", "new", "older sdk"])
+    }
+
+    func testNewestFailsWhenTheDatabaseCannotBeRead() throws {
+        let store = EventQueueStore(fileURL: nil)
+        XCTAssertThrowsError(try store.newest(kind: "push_token"))
+        store.insert(kind: "push_token", payload: "a", priority: 0, now: 1)
+        XCTAssertEqual(try store.newest(kind: "push_token")?.payload, "a")
+    }
 }
 
 private actor CallRecorder {
@@ -288,5 +351,12 @@ final class HeldRequestsTests: XCTestCase {
         _ = held.hold(request(.signup, "s"))
         for name in ["a", "b", "c"] { _ = held.hold(request(.event, name)) }
         XCTAssertEqual(names(held), ["s", "b", "c"])
+    }
+
+    func testAnEventNeverPushesOutAPayment() {
+        let held = HeldRequests(maxRequests: 2)
+        for name in ["p1", "p2"] { _ = held.hold(request(.capturePayment, name)) }
+        XCTAssertTrue(held.hold(request(.event, "e")))
+        XCTAssertEqual(names(held), ["p1", "p2"])
     }
 }

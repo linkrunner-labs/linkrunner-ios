@@ -142,4 +142,15 @@ final class AttributionAnswersTests: XCTestCase {
         _ = try await get(answers)
         XCTAssertEqual(world.fetches, 2)
     }
+
+    func testAClearCancelsTheRefreshThatWasWaiting() async throws {
+        world.now = day
+        let answers = make(delayMs: 60)
+        _ = try await get(answers)
+        _ = try await get(answers)
+        answers.clear()
+        await settle()
+        XCTAssertEqual(world.fetches, 1)
+        XCTAssertNil(defaults.data(forKey: AttributionAnswers.answerKey))
+    }
 }

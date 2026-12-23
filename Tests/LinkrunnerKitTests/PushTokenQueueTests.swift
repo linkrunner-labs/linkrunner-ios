@@ -135,10 +135,25 @@ final class PushTokenQueueTests: XCTestCase {
         XCTAssertFalse(saved?.contains("apns-token") ?? true)
     }
 
-    func testNewestIsTheLastSavedRowOfItsKind() {
+    func testNewestIsTheLastSavedRowOfItsKind() throws {
         set("a"); set("b")
         store.insert(kind: QueuedRequestKind.event.rawValue, payload: "{}", priority: 1, now: 1)
-        XCTAssertTrue(store.newest(kind: QueuedRequestKind.pushToken.rawValue)!.payload.contains("\"b\""))
+        XCTAssertTrue(try store.newest(kind: QueuedRequestKind.pushToken.rawValue)!.payload.contains("\"b\""))
         XCTAssertTrue(store.first()!.payload.contains("\"a\""))
+    }
+
+    func testAnotherProjectGetsTheTokenWhileTheFirstRowIsStillThere() {
+        set("a")
+        world.project = "project-2"
+        set("a"); set("a")
+        XCTAssertEqual(store.count(), 2)
+    }
+
+    func testAQueueThatCannotBeReadSendsTheToken() async {
+        set("a"); await drain()
+        store = EventQueueStore(fileURL: nil)
+        tokens = makeTokens()
+        set("a")
+        XCTAssertEqual(store.count(), 1)
     }
 }
