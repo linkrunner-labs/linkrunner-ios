@@ -254,7 +254,8 @@ public class LinkrunnerSDK: @unchecked Sendable {
             onResponse: { [weak self] kind, response in
                 guard let source = kind.skanSource else { return }
                 await self?.processSKANResponse(response, source: source)
-            }
+            },
+            firstInitPending: { UserDefaults.standard.bool(forKey: LinkrunnerSDK.FIRST_INIT_PENDING_KEY) }
         )
         let openGate = self.openGate
         self.attributionAnswers = AttributionAnswers(
@@ -1569,15 +1570,16 @@ extension LinkrunnerSDK {
     private func submit(_ kind: QueuedRequestKind, body: SendableDictionary, priority: Int = EventQueueStore.priorityHigh) async -> Bool {
         let request = HeldRequest(kind: kind, body: body, priority: priority)
         if heldRequests.hold(request) { return true }
+        await heldRequests.waitUntilSaved()
         return await enqueue(request)
     }
 
     /// Called once the token is set. Device data is read here, so it follows the settings given to `initialize`.
     private func queueHeldRequests() {
-        let held = heldRequests.release()
-        guard !held.isEmpty else { return }
-        // The init asks for tracking, so a held signup never keeps the calls behind it waiting for the user's answer.
-        Task { for request in held { await enqueue(request, askForTracking: false) } }
+        heldRequests.release { held in
+            // The init asks for tracking, so a held signup never keeps the calls behind it waiting for the user's answer.
+            Task { for request in held { await enqueue(request, askForTracking: false) } }
+        }
     }
 
     @discardableResult

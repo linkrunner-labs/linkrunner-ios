@@ -239,24 +239,54 @@ final class EventQueueStoreTests: XCTestCase {
     }
 }
 
+private actor CallRecorder {
+    private(set) var names: [String] = []
+    func add(_ name: String) { names.append(name) }
+}
+
 final class HeldRequestsTests: XCTestCase {
     private func request(_ kind: QueuedRequestKind, _ name: String) -> HeldRequest {
         HeldRequest(kind: kind, body: ["n": name], priority: kind == .event ? EventQueueStore.priorityLow : EventQueueStore.priorityHigh)
+    }
+
+    private func names(_ held: HeldRequests) -> [String] {
+        var out: [String] = []
+        held.release { requests in
+            out = requests.compactMap { $0.body["n"] as? String }
+            return Task {}
+        }
+        return out
+    }
+
+    func testANewerCallWaitsUntilTheHeldOnesAreSaved() async {
+        let held = HeldRequests()
+        _ = held.hold(request(.setCustomerUserId, "old"))
+        let saved = CallRecorder()
+        held.release { _ in
+            Task {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                await saved.add("old")
+            }
+        }
+        await held.waitUntilSaved()
+        await saved.add("new")
+        let order = await saved.names
+        XCTAssertEqual(order, ["old", "new"])
     }
 
     func testCallsBeforeInitializeAreHandedOverOnceInOrder() {
         let held = HeldRequests()
         XCTAssertTrue(held.hold(request(.signup, "s")))
         XCTAssertTrue(held.hold(request(.event, "e")))
-        XCTAssertEqual(held.release().compactMap { $0.body["n"] as? String }, ["s", "e"])
+        XCTAssertEqual(names(held), ["s", "e"])
         XCTAssertFalse(held.hold(request(.event, "late")))
-        XCTAssertTrue(held.release().isEmpty)
+        XCTAssertTrue(names(held).isEmpty)
     }
 
     func testAFullListDropsTheOldestEventBeforeASignup() {
         let held = HeldRequests(maxRequests: 3)
         _ = held.hold(request(.signup, "s"))
         for name in ["a", "b", "c"] { _ = held.hold(request(.event, name)) }
-        XCTAssertEqual(held.release().compactMap { $0.body["n"] as? String }, ["s", "b", "c"])
+        XCTAssertEqual(names(held), ["s", "b", "c"])
     }
 }

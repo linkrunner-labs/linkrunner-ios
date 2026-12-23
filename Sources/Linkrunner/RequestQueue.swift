@@ -50,6 +50,7 @@ final class HeldRequests: @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [HeldRequest] = []
     private var released = false
+    private var saving: Task<Void, Never>?
 
     init(maxRequests: Int = 500) {
         self.maxRequests = maxRequests
@@ -66,11 +67,22 @@ final class HeldRequests: @unchecked Sendable {
         return true
     }
 
-    func release() -> [HeldRequest] {
+    /// Hands the held calls over once. A newer call waits for `saving`, so it never overtakes them.
+    func release(_ save: ([HeldRequest]) -> Task<Void, Never>) {
         lock.lock(); defer { lock.unlock() }
         released = true
-        defer { requests = [] }
-        return requests
+        guard !requests.isEmpty else { return }
+        saving = save(requests)
+        requests = []
+    }
+
+    func waitUntilSaved() async {
+        await currentSave()?.value
+    }
+
+    private func currentSave() -> Task<Void, Never>? {
+        lock.lock(); defer { lock.unlock() }
+        return saving
     }
 }
 
@@ -148,6 +160,8 @@ actor RequestQueueSender {
     private let enrich: @Sendable (_ body: SendableDictionary, _ endpoint: String) -> SendableDictionary
     private let onResponse: @Sendable (_ kind: QueuedRequestKind, _ response: SendableDictionary) async -> Void
     private let clock: @Sendable () -> Int64
+    /// A new install whose first init is not saved yet, for example while the tracking prompt is open.
+    private let firstInitPending: @Sendable () -> Bool
     private let config: Config
 
     private var loopTask: Task<Void, Never>?
@@ -169,6 +183,7 @@ actor RequestQueueSender {
         enrich: @escaping @Sendable (SendableDictionary, String) -> SendableDictionary = { body, _ in body },
         onResponse: @escaping @Sendable (QueuedRequestKind, SendableDictionary) async -> Void = { _, _ in },
         clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
+        firstInitPending: @escaping @Sendable () -> Bool = { false },
         config: Config = Config()
     ) {
         self.store = store
@@ -179,6 +194,7 @@ actor RequestQueueSender {
         self.enrich = enrich
         self.onResponse = onResponse
         self.clock = clock
+        self.firstInitPending = firstInitPending
         self.config = config
     }
 
@@ -224,14 +240,16 @@ actor RequestQueueSender {
                 continue
             }
             let now = clock()
-            if row.nextAttemptAt > now {
-                let wait = row.nextAttemptAt - now
+            let wait = row.nextAttemptAt - now
+            // No retry waits longer than this, so a later time means the device clock moved back and the row is due.
+            if wait > 0 && wait <= 2 * config.backoffMaxMs {
                 if wait > 5_000 { idleHandler?() }
                 await sleep(ms: wait)
                 continue
             }
             let sinceLast = now - lastSendAt
-            if sinceLast < config.minIntervalMs {
+            // Negative after the device clock moved back.
+            if sinceLast >= 0 && sinceLast < config.minIntervalMs {
                 // Pacing is short and ignores kicks, so a burst of calls cannot skip it.
                 try? await Task.sleep(nanoseconds: UInt64(config.minIntervalMs - sinceLast) * 1_000_000)
                 continue
@@ -253,6 +271,10 @@ actor RequestQueueSender {
         }
         if gate.isOpen(installId: installId) {
             return store.first()
+        }
+        if firstInitPending() {
+            gateWaitStartedAt = nil
+            return nil
         }
         let now = clock()
         let started = gateWaitStartedAt ?? now

@@ -62,6 +62,12 @@ final class QueueStubURLProtocol: URLProtocol {
     }
 }
 
+private final class SteppingClock: @unchecked Sendable {
+    @Synchronized private var offset: Int64 = 0
+    var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) + offset }
+    func moveBackAnHour() { if offset == 0 { offset = -3_600_000 } }
+}
+
 final class RequestQueueSenderTests: XCTestCase {
 
     private var dir: URL!
@@ -90,7 +96,9 @@ final class RequestQueueSenderTests: XCTestCase {
     private func makeSender(
         token: String? = "tok_123",
         config: RequestQueueSender.Config = .init(minIntervalMs: 0, backoffBaseMs: 20, backoffMaxMs: 200, initWaitMs: 300, gatePollMs: 20),
-        responses: ResponseLog? = nil
+        responses: ResponseLog? = nil,
+        clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
+        firstInitPending: @escaping @Sendable () -> Bool = { false }
     ) -> (RequestQueueSender, InitGate) {
         let gate = InitGate(defaults: defaults)
         let session = self.session!
@@ -109,6 +117,8 @@ final class RequestQueueSenderTests: XCTestCase {
             tokenProvider: { token },
             installIdProvider: { "install_1" },
             onResponse: { kind, _ in responses?.append(kind) },
+            clock: clock,
+            firstInitPending: firstInitPending,
             config: config
         )
         return (sender, gate)
@@ -167,6 +177,33 @@ final class RequestQueueSenderTests: XCTestCase {
         XCTAssertEqual(QueueStubURLProtocol.sent.count, 1)
         XCTAssertTrue(gate.isOpen(installId: "install_1"))
         XCTAssertFalse(gate.isSent(installId: "install_1"))
+    }
+
+    func testRowsKeepWaitingWhileAFirstInitIsNotSavedYet() async {
+        enqueue(.event, ["event_name": "early"])
+        let (sender, _) = makeSender(firstInitPending: { true })
+        await sender.kick()
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertTrue(QueueStubURLProtocol.sent.isEmpty)
+
+        enqueue(.initialize, ["install_instance_id": "install_1"], priority: 0)
+        await sender.kick()
+        await sender.waitUntilIdle()
+        XCTAssertEqual(QueueStubURLProtocol.sent.map(\.path), ["/api/client/init", "/api/client/capture-event"])
+    }
+
+    func testAClockMovedBackDoesNotStopTheQueue() async {
+        markInitSent()
+        enqueue(.event, ["event_name": "a"])
+        enqueue(.event, ["event_name": "b"])
+        let clock = SteppingClock()
+        QueueStubURLProtocol.reset { _, _ in clock.moveBackAnHour(); return .status(200, [:]) }
+        let (sender, _) = makeSender(config: .init(minIntervalMs: 50, backoffBaseMs: 20, backoffMaxMs: 200, initWaitMs: 300, gatePollMs: 20), clock: { clock.now })
+        let start = Date()
+        await sender.kick()
+        await sender.waitUntilIdle()
+        XCTAssertEqual(QueueStubURLProtocol.sent.count, 2)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
     }
 
     func testInitRetriesAndHoldsEventsWhileOffline() async {

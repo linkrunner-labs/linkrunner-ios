@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Events, payments and user data tracked while the App Tracking Transparency prompt is open are saved right away instead of after the user answers.
 - Calls made at the same time on a new install always get the same install id. Before, two of them could each create one.
 - Requests queued before a relaunch are no longer sent unsigned. `initialize` set the token before request signing, so a request sent in between had no signature headers. Signing is now set first.
+- Queued requests are sent right away after the device clock is moved back, instead of waiting for the old time to come round again.
 - The saved queue is no longer deleted when its file cannot be opened, for example before the first unlock after a restart. New requests stay in memory and are saved once the file opens. Only a corrupt file is recreated.
 - A request that was sent but could not be removed from the queue is no longer sent again in the same session.
 
