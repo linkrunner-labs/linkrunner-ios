@@ -5,13 +5,6 @@ All notable changes to the LinkRunner iOS SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Changed
-
-- Events that are already waiting are sent together, up to 50 in one request, for example after being offline or when an app tracks several at once. An event that is waiting alone is sent right away as before, so nothing is delayed to fill a request. `init`, `signup`, user data, `capturePayment` and push tokens are still sent on their own and in order.
-- If the server does not take events together, they are sent one by one as before.
-
 ## [5.4.0] - 2026-12-23
 
 ### Added
@@ -22,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Events that are already waiting are sent together, up to 50 in one request, for example after being offline or when an app tracks several at once. An event that is waiting alone is sent right away as before, so nothing is delayed to fill a request. `init`, `signup`, user data, `capturePayment` and push tokens are still sent on their own and in order.
+- If the server does not take events together, they are sent one by one as before.
 - Every event gets an `event_id` when you don't pass one, so an event that is sent twice is counted once.
 - A 401 or 403 response is tried 5 times before the request is dropped. The count is kept when the app restarts. Failures while offline or with a server error do not count towards the 5.
 - Init is sent once per app open. When `initialize` runs in the background (a push, a background task), its init waits in memory and is sent when the app is opened, and `initialize` returns at once. The first init after an install is always sent right away. App opens, active users and retention will be lower for apps that receive many pushes, because pushes were counted as app opens before.
