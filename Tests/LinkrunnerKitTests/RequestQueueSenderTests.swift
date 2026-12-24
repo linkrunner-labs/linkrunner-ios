@@ -123,7 +123,7 @@ final class RequestQueueSenderTests: XCTestCase {
             transport: transport,
             tokenProvider: { token },
             installIdProvider: { "install_1" },
-            onResponse: { kind, _ in responses?.append(kind) },
+            onResponses: { kind, answers in answers.forEach { responses?.append(kind, $0) } },
             clock: clock,
             firstInitPending: firstInitPending,
             serverPause: ServerPause(defaults: defaults),
@@ -633,13 +633,165 @@ final class RequestQueueSenderTests: XCTestCase {
         XCTAssertEqual(RequestQueueSender.classify(error: URLError(.badURL)), .drop)
         XCTAssertEqual(RequestQueueSender.classify(error: NSError(domain: "x", code: 1)), .drop)
     }
+
+    // MARK: - Batches
+
+    private static let batchPath = "/api/client/capture-event/batch"
+
+    private func track(_ names: String..., install: String = "install_1") {
+        for name in names { enqueue(.event, ["event_name": name, "install_instance_id": install]) }
+    }
+
+    private static func names(_ body: [String: Any]) -> [String] {
+        ((body["events"] as? [[String: Any]]) ?? [body]).compactMap { $0["event_name"] as? String }
+    }
+
+    private static func results(_ statuses: [Int?]) -> [String: Any] {
+        ["status": 200, "data": ["results": statuses.enumerated().compactMap { i, status in status.map { ["index": i, "status": $0] } }]]
+    }
+
+    private func batchesSent() -> [[String]] {
+        QueueStubURLProtocol.sent.filter { $0.path == Self.batchPath }.map { Self.names($0.body) }
+    }
+
+    private func singlesSent() -> [String] {
+        QueueStubURLProtocol.sent.filter { $0.path == "/api/client/capture-event" }.flatMap { Self.names($0.body) }
+    }
+
+    private func drain(_ sender: RequestQueueSender) async {
+        await sender.kick()
+        await sender.waitUntilIdle()
+    }
+
+    func testOneWaitingEventUsesTheSingleApi() async {
+        markInitSent()
+        track("a")
+        await drain(makeSender().0)
+        XCTAssertEqual(QueueStubURLProtocol.sent.map(\.path), ["/api/client/capture-event"])
+    }
+
+    func testWaitingEventsGoTogetherUpToTheLimitAndAreSpacedOut() async {
+        markInitSent()
+        for i in 0..<12 { track("e\(i)") }
+        await drain(makeSender(config: .init(minIntervalMs: 0, maxBatchEvents: 5, fullBatchIntervalMs: 200)).0)
+
+        XCTAssertEqual(batchesSent().map(\.count), [5, 5, 2])
+        XCTAssertEqual(batchesSent().flatMap { $0 }, (0..<12).map { "e\($0)" })
+        let times = QueueStubURLProtocol.sent.map(\.at)
+        XCTAssertGreaterThan(times[1].timeIntervalSince(times[0]), 0.19)
+        XCTAssertEqual(store.count(), 0)
+        let body = QueueStubURLProtocol.sent[0].body
+        XCTAssertEqual(body["token"] as? String, "tok_123")
+        XCTAssertEqual(body["install_instance_id"] as? String, "install_1")
+        XCTAssertEqual(body["platform"] as? String, "IOS")
+        let event = (body["events"] as? [[String: Any]])?.first
+        XCTAssertNotNil(event?["event_timestamp"])
+        XCTAssertNotNil(event?["sent_at"])
+    }
+
+    func testABatchStopsAtACallThatIsNotAnEvent() async {
+        markInitSent()
+        track("a", "b")
+        enqueue(.signup, ["user_data": ["id": "u1"]], priority: 0)
+        track("c")
+        await drain(makeSender().0)
+        XCTAssertEqual(QueueStubURLProtocol.sent.map(\.path), [Self.batchPath, "/api/client/trigger", "/api/client/capture-event"])
+        XCTAssertEqual(batchesSent(), [["a", "b"]])
+    }
+
+    func testEventsOfTwoInstallsNeverShareABatch() async {
+        markInitSent()
+        track("a", "b", install: "i1")
+        track("c", "d", install: "i2")
+        await drain(makeSender().0)
+        XCTAssertEqual(batchesSent(), [["a", "b"], ["c", "d"]])
+    }
+
+    func testEachEventOfABatchIsHandledByItsOwnAnswer() async {
+        markInitSent()
+        track("ok", "bad", "failed", "missing", "ok2")
+        QueueStubURLProtocol.reset { _, body in
+            .status(200, Self.names(body).count == 5 ? Self.results([200, 400, 500, nil, 200]) : ["status": 200])
+        }
+        await drain(makeSender().0)
+        XCTAssertEqual(batchesSent(), [["ok", "bad", "failed", "missing", "ok2"], ["failed", "missing"]])
+        XCTAssertEqual(store.count(), 0)
+    }
+
+    func testAnEventRefusedForItsKeyGetsFiveTries() async {
+        markInitSent()
+        track("a", "b")
+        QueueStubURLProtocol.reset { _, _ in .status(200, Self.results([401, 403])) }
+        await drain(makeSender().0)
+        XCTAssertEqual(batchesSent().count, 5)
+        XCTAssertEqual(store.count(), 0)
+    }
+
+    func testAServerWithoutTheBatchApiGetsEveryEventOneByOne() async {
+        for status in [400, 401, 403, 404, 405, 413] {
+            markInitSent()
+            track("a", "b", "c")
+            QueueStubURLProtocol.reset { path, _ in .status(path == Self.batchPath ? status : 200, ["status": 200]) }
+            await drain(makeSender().0)
+            XCTAssertEqual(batchesSent().count, 1, "\(status)")
+            XCTAssertEqual(singlesSent(), ["a", "b", "c"], "\(status)")
+            XCTAssertEqual(store.count(), 0, "\(status)")
+        }
+    }
+
+    func testABatchLostOnTheNetworkIsSentAgainTogether() async {
+        markInitSent()
+        track("a", "b", "c")
+        var failures = 0
+        QueueStubURLProtocol.reset { _, _ in
+            failures += 1
+            return failures < 5 ? .error(.timedOut) : .status(200, ["status": 200])
+        }
+        await drain(makeSender().0)
+        XCTAssertEqual(batchesSent(), Array(repeating: ["a", "b", "c"], count: 5))
+        XCTAssertEqual(store.count(), 0)
+    }
+
+    func testABatchThatKeepsFailingOnTheServerIsSentOneByOne() async {
+        markInitSent()
+        track("a", "poison", "b")
+        QueueStubURLProtocol.reset { path, body in
+            if path == Self.batchPath { return .status(500, [:]) }
+            return .status(Self.names(body) == ["poison"] ? 400 : 200, ["status": 200])
+        }
+        await drain(makeSender().0)
+        XCTAssertEqual(batchesSent().count, 2)
+        XCTAssertEqual(singlesSent(), ["a", "poison", "b"])
+        XCTAssertEqual(store.count(), 0)
+    }
+
+    func testConversionValuesOfABatchArriveInOrder() async {
+        markInitSent()
+        track("a", "refused", "b")
+        QueueStubURLProtocol.reset { _, _ in
+            .status(200, ["data": ["results": [
+                ["index": 2, "status": 200, "data": ["fine_conversion_value": 7]],
+                ["index": 1, "status": 400],
+                ["index": 0, "status": 200, "data": ["fine_conversion_value": 3]]
+            ]]])
+        }
+        let log = ResponseLog()
+        await drain(makeSender(responses: log).0)
+        XCTAssertEqual(log.fineValues, [3, 7])
+    }
 }
 
 final class ResponseLog: @unchecked Sendable {
     private let lock = NSLock()
     private var _kinds: [QueuedRequestKind] = []
     var kinds: [QueuedRequestKind] { lock.lock(); defer { lock.unlock() }; return _kinds }
-    func append(_ kind: QueuedRequestKind) { lock.lock(); _kinds.append(kind); lock.unlock() }
+    private var _fineValues: [Int] = []
+    var fineValues: [Int] { lock.lock(); defer { lock.unlock() }; return _fineValues }
+    func append(_ kind: QueuedRequestKind, _ response: SendableDictionary) {
+        lock.lock(); defer { lock.unlock() }
+        _kinds.append(kind)
+        if let value = (response["data"] as? SendableDictionary)?["fine_conversion_value"] as? Int { _fineValues.append(value) }
+    }
 }
 
 private actor Counter {

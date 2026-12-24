@@ -45,6 +45,25 @@ final class EventQueueStoreTests: XCTestCase {
         XCTAssertEqual(reopened.first()?.kind, "event")
     }
 
+    func testLeadingRowsStopAtAnotherKindAndAtBothLimits() throws {
+        // Hindi letters are three bytes each.
+        let payload = "{\"n\":\"\(String(repeating: "\u{0905}", count: 100))\"}"
+        let memory = EventQueueStore(fileURL: nil)
+        for store in [makeStore(), memory] {
+            for _ in 0..<4 { store.insert(kind: "event", payload: payload, priority: 1, now: 1) }
+            store.insert(kind: "signup", payload: "{}", priority: 0, now: 1)
+            store.insert(kind: "event", payload: "{}", priority: 1, now: 1)
+            XCTAssertEqual(store.leading(kind: "event", maxRows: 50, maxBytes: 100_000).count, 4)
+            XCTAssertEqual(store.leading(kind: "event", maxRows: 3, maxBytes: 100_000).count, 3)
+            XCTAssertEqual(store.leading(kind: "event", maxRows: 50, maxBytes: 700).count, 2)
+            XCTAssertEqual(store.leading(kind: "event", maxRows: 50, maxBytes: 1).count, 1)
+
+            store.delete(ids: store.leading(kind: "event", maxRows: 50, maxBytes: 100_000).map(\.id))
+            XCTAssertEqual(store.first()?.kind, "signup")
+            XCTAssertEqual(store.count(), 2)
+        }
+    }
+
     func testRowCapDropsOldestLowPriorityFirst() {
         let store = makeStore(maxRows: 3)
         store.insert(kind: "init", payload: "{\"h\":1}", priority: 0, now: 1)
