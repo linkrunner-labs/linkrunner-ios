@@ -271,7 +271,7 @@ actor RequestQueueSender {
                 resetPending = false
                 store.resetBackoff(now: clock())
             }
-            guard tokenProvider() != nil else { break }
+            guard let token = tokenProvider() else { break }
             let installId = await installIdProvider()
             guard let row = nextRow(installId: installId) else {
                 if store.count() == 0 { break }
@@ -296,9 +296,9 @@ actor RequestQueueSender {
                 try? await Task.sleep(nanoseconds: UInt64(sendIntervalMs - sinceLast) * 1_000_000)
                 continue
             }
-            let events = batch(from: row, now: now)
+            let events = batch(from: row, now: now, token: token)
             if events.count > 1 {
-                await send(events)
+                await send(events, token: token)
             } else {
                 await send(row, installId: installId)
             }
@@ -422,8 +422,8 @@ actor RequestQueueSender {
     }
 
     /// The events at the front of the queue that can go in one request. Stops at the first row that must go alone.
-    private func batch(from first: QueuedRequest, now: Int64) -> [BatchedEvent] {
-        guard !batchRefused, first.kind == QueuedRequestKind.event.rawValue, let token = tokenProvider() else { return [] }
+    private func batch(from first: QueuedRequest, now: Int64, token: String) -> [BatchedEvent] {
+        guard !batchRefused, first.kind == QueuedRequestKind.event.rawValue else { return [] }
         let project = CurrentProject.id(token: token)
         var events: [BatchedEvent] = []
         for row in store.leading(kind: first.kind, maxRows: config.maxBatchEvents, maxBytes: config.maxBatchBytes) {
@@ -438,8 +438,9 @@ actor RequestQueueSender {
         return events
     }
 
-    private func send(_ events: [BatchedEvent]) async {
-        guard let token = tokenProvider(), let installId = events.first?.installId else { return }
+    /// Uses the token the events were picked for, since the app can move to another project at any moment.
+    private func send(_ events: [BatchedEvent], token: String) async {
+        guard let installId = events.first?.installId else { return }
         lastSendAt = clock()
         sendIntervalMs = events.count == config.maxBatchEvents ? config.fullBatchIntervalMs : config.minIntervalMs
         let body: SendableDictionary = [

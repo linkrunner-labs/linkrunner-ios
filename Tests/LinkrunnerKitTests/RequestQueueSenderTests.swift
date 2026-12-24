@@ -765,6 +765,33 @@ final class RequestQueueSenderTests: XCTestCase {
         XCTAssertEqual(store.count(), 0)
     }
 
+    func testABatchKeepsItsProjectWhenTheAppSwitchesWhileItIsBuilt() async {
+        markInitSent()
+        let project = CurrentProject(), file = dir.appendingPathComponent("p.sqlite"), log = ResponseLog()
+        store = EventQueueStore(fileURL: { file }, project: { project.id })
+        project.use(token: "tok_a")
+        track("a", "b")
+        let token = SwitchingToken("tok_a")
+        let sender = RequestQueueSender(
+            store: store,
+            gate: InitGate(defaults: defaults),
+            transport: { _, body in
+                log.append(.event, ["data": body])
+                return QueueAnswer(status: 200, json: ["status": 200])
+            },
+            tokenProvider: { token.value },
+            installIdProvider: { "install_1" },
+            enrich: { body, _ in
+                token.value = "tok_b"
+                project.use(token: "tok_b")
+                return body
+            },
+            config: .init(minIntervalMs: 0, backoffBaseMs: 20, backoffMaxMs: 200, initWaitMs: 300, gatePollMs: 20)
+        )
+        await drain(sender)
+        XCTAssertEqual(log.tokens, ["tok_a"])
+    }
+
     func testConversionValuesOfABatchArriveInOrder() async {
         markInitSent()
         track("a", "refused", "b")
@@ -785,13 +812,21 @@ final class ResponseLog: @unchecked Sendable {
     private let lock = NSLock()
     private var _kinds: [QueuedRequestKind] = []
     var kinds: [QueuedRequestKind] { lock.lock(); defer { lock.unlock() }; return _kinds }
+    private var _tokens: [String] = []
+    var tokens: [String] { lock.lock(); defer { lock.unlock() }; return _tokens }
     private var _fineValues: [Int] = []
     var fineValues: [Int] { lock.lock(); defer { lock.unlock() }; return _fineValues }
     func append(_ kind: QueuedRequestKind, _ response: SendableDictionary) {
         lock.lock(); defer { lock.unlock() }
         _kinds.append(kind)
         if let value = (response["data"] as? SendableDictionary)?["fine_conversion_value"] as? Int { _fineValues.append(value) }
+        if let token = (response["data"] as? SendableDictionary)?["token"] as? String { _tokens.append(token) }
     }
+}
+
+private final class SwitchingToken: @unchecked Sendable {
+    @Synchronized var value: String
+    init(_ value: String) { self.value = value }
 }
 
 private actor Counter {
