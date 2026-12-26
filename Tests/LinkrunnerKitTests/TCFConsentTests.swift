@@ -158,7 +158,7 @@ final class TCFConsentTests: XCTestCase {
     }
 
     func testUnexpectedCharacterInPurposeStringYieldsUnknown() {
-        defaults.set("1X111117", forKey: "IABTCF_PurposeConsents")
+        defaults.set("11X11111", forKey: "IABTCF_PurposeConsents")
         defaults.set(binaryString(granted: [Self.googleVendorID], length: Self.googleVendorID + 1),
                      forKey: "IABTCF_VendorConsents")
 
