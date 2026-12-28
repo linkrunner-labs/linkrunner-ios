@@ -5,11 +5,11 @@ All notable changes to the LinkRunner iOS SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [5.5.0] - 2026-12-28
 
 ### Added
 
-- `device_data` on every request now carries build facts, so the server can tell test installs from live ones. They are read once per process from local files only. The SDK never calls StoreKit for them and never waits, so init and other calls are not delayed.
+- Every request that sends `device_data` now carries build facts, so the server can tell test installs from live ones. They are read once per process from local files only. The SDK never calls StoreKit for them and never waits, so init and other calls are not delayed.
 
 | key | iOS value |
 |---|---|
